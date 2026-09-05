@@ -35,7 +35,7 @@ import asyncio
 import logging
 from collections import defaultdict
 from functools import wraps
-from typing import Any, Callable, Coroutine, Dict, List
+from typing import Any, Callable, Coroutine, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ class EventBus:
 
     # ── Registration ──────────────────────────────────────────────────────────
 
-    def on(self, event: str, handler: Callable) -> Callable:
+    def on(self, event: str, handler: Optional[Callable] = None) -> Callable:
         """
         Register a handler for an event.
         Can be used as a decorator or called directly.
@@ -66,6 +66,12 @@ class EventBus:
             @bus.on("pipeline.state")
             async def my_handler(state: str, **_): ...
         """
+        if handler is None:
+            def decorator(fn: Callable) -> Callable:
+                self.on(event, fn)
+                return fn
+            return decorator
+
         if event == "*":
             self._wildcard.append(handler)
         else:

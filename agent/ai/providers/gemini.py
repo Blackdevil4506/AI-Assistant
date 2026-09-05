@@ -409,17 +409,25 @@ class GeminiProvider(AIProvider):
 
             # Vision: inline image bytes as base64-encoded parts
             if msg.images:
-                for img_bytes in msg.images:
-                    import base64
+                import base64
+                for img in msg.images:
+                    if hasattr(img, "data") and hasattr(img, "mime_type"):
+                        mime = img.mime_type
+                        b64_data = img.to_base64() if hasattr(img, "to_base64") else base64.b64encode(img.data).decode()
+                    else:
+                        mime = "image/jpeg"
+                        b64_data = base64.b64encode(img).decode()
+
                     parts.append({
                         "inline_data": {
-                            "mime_type": "image/jpeg",
-                            "data":      base64.b64encode(img_bytes).decode(),
+                            "mime_type": mime,
+                            "data":      b64_data,
                         }
                     })
 
             if parts:
                 contents.append({"role": role, "parts": parts})
+
 
         return contents
 

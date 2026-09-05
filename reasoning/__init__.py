@@ -57,8 +57,14 @@ _WORKER_IDLE_SLEEP_S = 0.05
 # adapter matching its own expected signature.
 
 class LLMCallable(Protocol):
-    def __call__(self, prompt: str, capabilities: Optional[Set["ProviderCapability"]] = None) -> Awaitable[str]:
+    def __call__(
+        self,
+        prompt: str,
+        capabilities: Optional[Set["ProviderCapability"]] = None,
+        images: Optional[List[Any]] = None,
+    ) -> Awaitable[str]:
         ...
+
 
 ToolCallable = Callable[[str, Dict[str, Any]], Awaitable[str]]
 ConfirmCallable = Callable[[str, str], Awaitable[bool]]
@@ -178,6 +184,8 @@ class ReasoningEngine:
         self,
         text:    str,
         context: "MemoryContext",
+        *,
+        images:  Optional[List[Any]] = None,
     ) -> ReasoningResult:
         """
         Run the full reasoning pipeline for one user utterance.
@@ -187,15 +195,19 @@ class ReasoningEngine:
         and reflection complete (replanning once if recommended).
         """
         t0 = time.monotonic()
+        if not self._running:
+            await self.start()
 
         intent = await self._intent_classifier.classify(text, context)
+        if images:
+            intent.images = images
 
         if intent.requires_clarification:
             return ReasoningResult(
                 intent                 = intent,
                 requires_clarification = True,
                 clarification_prompt   = intent.clarification_prompt,
-                response               = intent.clarification_prompt or "",
+                response               = intent.clarification_prompt or "Could you clarify that, sir?",
                 total_duration_s       = time.monotonic() - t0,
             )
 
@@ -212,6 +224,7 @@ class ReasoningEngine:
 
         result, reflection, retried, replanned = await self._run_with_replan(plan, context)
 
+
         self._confidence_log.append(reflection.confidence if reflection else 0.0)
         if len(self._confidence_log) > 200:
             self._confidence_log = self._confidence_log[-200:]
@@ -227,6 +240,7 @@ class ReasoningEngine:
             replanned         = replanned,
             response          = result.response if result else "",
         )
+
 
     async def cancel(self, plan_id: str) -> bool:
         await self._executor.cancel(plan_id)
@@ -367,9 +381,11 @@ class ReasoningEngine:
             return None
 
         async def _adapter(prompt: str, context: Dict[str, Any], capabilities: Optional[Set["ProviderCapability"]] = None) -> str:
-            return await llm_call(prompt, capabilities=capabilities)
+            images = context.get("images") if isinstance(context, dict) else None
+            return await llm_call(prompt, capabilities=capabilities, images=images)
 
         return _adapter
+
 
     @staticmethod
     def _adapt_reflection_llm(llm_call: Optional[LLMCallable]):

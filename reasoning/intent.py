@@ -47,6 +47,8 @@ class IntentResult:
     requires_clarification: bool                   = False
     clarification_prompt:   Optional[str]          = None
     raw_text:               str                    = ""
+    images:                 Optional[List[Any]]    = None
+
 
 
 # ── Pattern definitions ───────────────────────────────────────────────────────
@@ -190,6 +192,14 @@ _PATTERN_SPECS: Dict[IntentCategory, Dict[str, Any]] = {
             r"\bshould\s+i\b",
             r"\bhelp\s+me\s+(understand|figure\s+out|think\s+through)\b",
             r"\bwhat\s+would\s+you\s+recommend\b",
+        ],
+        "entities": {},
+    },
+    IntentCategory.VISION: {
+        "patterns": [
+            r"\b(what\s+do\s+you\s+see|describe\s+(this\s+)?image|look\s+at\s+this|what\'?s\s+in\s+this\s+image)\b",
+            r"\b(analyze|inspect)\s+(this\s+)?(image|photo|picture|screenshot)\b",
+            r"\b(read|ocr)\s+(this\s+)?(image|screen|screenshot)\b",
         ],
         "entities": {},
     },

@@ -27,7 +27,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from jarvis.agent.ai.vision import AIImage
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +55,8 @@ class ToolResult:
     error: Optional[str] = None
     tool_name: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
+    images: Optional[List["AIImage"]] = None
+
 
     @property
     def success(self) -> bool:

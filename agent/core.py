@@ -127,7 +127,12 @@ class AgentCore:
         """
         return await self._dispatcher.execute(tool_name, arguments)
 
-    async def llm_call(self, prompt: str, capabilities: Optional[Set["ProviderCapability"]] = None) -> str:
+    async def llm_call(
+        self,
+        prompt: str,
+        capabilities: Optional[Set["ProviderCapability"]] = None,
+        images: Optional[List[Any]] = None,
+    ) -> str:
         """
         Single-prompt LLM adapter matching ReasoningEngine's LLMCallable
         signature. Wraps the same LLM client AgentCore already uses for
@@ -136,20 +141,24 @@ class AgentCore:
         if self._router:
             from jarvis.agent.ai.provider import AIRequest, AIMessage
             from jarvis.agent.ai.router import RoutingRequest, RoutingStrategy
+            from jarvis.agent.ai.provider import ProviderCapability
+
             req = AIRequest(
-                messages=[AIMessage(role="user", content=prompt)],
+                messages=[AIMessage(role="user", content=prompt, images=images)],
                 max_tokens=self._cfg.max_tokens,
                 temperature=self._cfg.temperature,
             )
             
             # Determine capabilities and preferences from config or defaults
-            from jarvis.agent.ai.provider import ProviderCapability
-            
+            caps = set(capabilities or set())
+            if images:
+                caps.add(ProviderCapability.VISION)
+
             routing_req = RoutingRequest(
                 ai_request=req,
                 strategy=RoutingStrategy.BEST_AVAILABLE,
                 preferred_provider=getattr(self._cfg, "provider", None),
-                required_capabilities=capabilities or set()
+                required_capabilities=caps,
             )
             response = await self._router.generate(routing_req)
             return response.text or ""
@@ -161,6 +170,7 @@ class AgentCore:
             temperature = self._cfg.temperature,
         )
         return response.text or ""
+
 
     async def confirm(self, message: str, action_id: str) -> bool:
         """
@@ -181,31 +191,46 @@ class AgentCore:
 
     # ── Public: called by VoicePipeline ───────────────────────────────────────
 
-    async def handle(self, text: str) -> str:
+    async def handle(
+        self,
+        text: Optional[str] = None,
+        *,
+        images: Optional[List[Any]] = None,
+        turn: Optional[Any] = None,
+    ) -> str:
         """
-        Main entry point — receives transcribed user text, returns spoken response.
+        Main entry point — receives transcribed user text or multimodal input, returns spoken response.
 
         Called by VoicePipeline after every successful STT transcription.
         The return value is passed directly to the TTS engine.
+        Backward-compatible: handle("Hello") works identically.
         """
+        if turn is not None:
+            if hasattr(turn, "text") and turn.text:
+                text = turn.text
+            if hasattr(turn, "images") and turn.images:
+                images = list(turn.images)
+
+        user_text = text or ""
         t0 = time.monotonic()
-        logger.info(f"Agent received: '{text}'")
+        img_info = f" with {len(images)} image(s)" if images else ""
+        logger.info(f"Agent received: '{user_text}'{img_info}")
 
-        # Connection Point 1 — notify memory layer that a new turn is starting
+        # Connection Point 1 — notify memory layer that a new turn is starting (text only)
         if self._memory:
-            await self._memory.on_turn_start(text)
+            await self._memory.on_turn_start(user_text)
 
-        await self._bus.emit("agent.thinking", text=text)
+        await self._bus.emit("agent.thinking", text=user_text, has_images=bool(images))
 
         response = "I encountered an error processing that request, sir. Please try again."
         try:
-            response = await self._run(text)
+            response = await self._run(user_text, images=images)
         except Exception as exc:
             logger.error(f"AgentCore.handle error: {exc}", exc_info=True)
         finally:
-            # Connection Point 3 — hand completed turn to memory layer
+            # Connection Point 3 — hand completed turn to memory layer (text only, raw images never stored)
             if self._memory:
-                await self._memory.on_turn_end(text, response, list(self._turn_tools))
+                await self._memory.on_turn_end(user_text, response, list(self._turn_tools))
 
         duration = time.monotonic() - t0
         logger.info(f"Agent responded in {duration:.2f}s: '{response[:100]}'")
@@ -215,13 +240,13 @@ class AgentCore:
 
     # ── Core reasoning loop ───────────────────────────────────────────────────
 
-    async def _run(self, user_text: str) -> str:
+    async def _run(self, user_text: str, images: Optional[List[Any]] = None) -> str:
         """Build context, run the agentic loop, return final text response."""
         self._turn_tools = []
 
         # New path — ReasoningEngine present
         if self._reasoning is not None:
-            return await self._run_via_reasoning(user_text)
+            return await self._run_via_reasoning(user_text, images=images)
 
         # Connection Points 2 and 4 — memory context + history delegation
         if self._memory:
@@ -230,10 +255,16 @@ class AgentCore:
             memory_ctx_str = ctx.to_prompt_block() if not ctx.is_empty() else None
             # Connection Point 4: history comes from ShortTermMemory via context;
             # current user turn is not yet in ShortTerm (added in on_turn_end)
-            messages_tail  = ctx.recent_turns + [{"role": "user", "content": user_text}]
+            user_msg = {"role": "user", "content": user_text}
+            if images:
+                user_msg["images"] = images
+            messages_tail  = ctx.recent_turns + [user_msg]
         else:
             memory_ctx_str = None
-            self._history.append({"role": "user", "content": user_text})
+            user_msg = {"role": "user", "content": user_text}
+            if images:
+                user_msg["images"] = images
+            self._history.append(user_msg)
             self._trim_history()
             messages_tail  = self._history
 
@@ -252,7 +283,7 @@ class AgentCore:
 
         return result
 
-    async def _run_via_reasoning(self, user_text: str) -> str:
+    async def _run_via_reasoning(self, user_text: str, images: Optional[List[Any]] = None) -> str:
         """
         Route the turn through ReasoningEngine instead of the legacy
         agentic loop. MemoryManager is still consulted for context
@@ -265,7 +296,7 @@ class AgentCore:
             from jarvis.memory.types import MemoryContext
             context = MemoryContext()
 
-        result = await self._reasoning.process(user_text, context)
+        result = await self._reasoning.process(user_text, context, images=images)
 
         if result.execution and result.execution.tool_calls_made:
             self._turn_tools = list(result.execution.tool_calls_made)
@@ -276,6 +307,7 @@ class AgentCore:
             )
 
         return result.response or "Understood, sir."
+
 
     async def _agentic_loop(self, messages: List[Dict]) -> str:
         """
@@ -382,7 +414,7 @@ class AgentCore:
                 elif role == "tool":
                     res.append(AIMessage(role="tool", content=m["content"], tool_call_id=m.get("tool_call_id")))
                 else:
-                    res.append(AIMessage(role=role, content=m.get("content") or ""))
+                    res.append(AIMessage(role=role, content=m.get("content") or "", images=m.get("images")))
             return res
 
         for turn in range(self._cfg.max_tool_turns):

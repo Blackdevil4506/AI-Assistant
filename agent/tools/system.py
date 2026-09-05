@@ -16,13 +16,17 @@ Tools registered here:
 from __future__ import annotations
 
 import asyncio
+import logging
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+logger = logging.getLogger(__name__)
+
 from jarvis.agent.tools.registry import tool, ToolResult, ToolStatus
+
 
 # ── App name aliases (common voice phrasings → Windows executables) ────────────
 
@@ -433,6 +437,24 @@ async def take_screenshot(filename: str = "screenshot") -> ToolResult:
     safe_name = "".join(c for c in filename if c.isalnum() or c in "._- ")
     path = Path.home() / "Desktop" / f"{safe_name}_{timestamp}.png"
 
+    def _capture_and_save():
+        img = ImageGrab.grab()
+        img.save(str(path))
+        return img
+
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, lambda: ImageGrab.grab().save(str(path)))
-    return ToolResult(status=ToolStatus.SUCCESS, data=f"Screenshot saved to {path}.")
+    pil_img = await loop.run_in_executor(None, _capture_and_save)
+
+    images = None
+    try:
+        from jarvis.agent.ai.vision import VisionPreprocessor
+        ai_image = VisionPreprocessor.preprocess(pil_img, mime_type="image/png")
+        images = [ai_image]
+    except Exception as exc:
+        logger.warning(f"Could not convert screenshot to AIImage: {exc}")
+
+    return ToolResult(
+        status=ToolStatus.SUCCESS,
+        data=f"Screenshot saved to {path}.",
+        images=images,
+    )

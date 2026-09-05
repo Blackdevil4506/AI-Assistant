@@ -131,8 +131,11 @@ class PlanExecutor:
           3. build ExecutionResult from final step-context
         """
         state = _RunState(plan=plan)
+        if getattr(plan, "intent", None) and getattr(plan.intent, "images", None):
+            state.step_context["images"] = plan.intent.images
         state.pause_event.set()   # not paused by default
         self._runs[plan.plan_id] = state
+
 
         await self._emit("reasoning.task_started", plan_id=plan.plan_id)
 
@@ -306,8 +309,13 @@ class PlanExecutor:
         result = await self._tool_call(tool_name, args)
         state.tool_calls.append(tool_name)
         if hasattr(result, "success"):
+            if getattr(result, "images", None):
+                state.step_context["images"] = result.images
+                if step.output_key:
+                    state.step_context[f"{step.output_key}_images"] = result.images
             return result.success, result.data
         return True, result
+
 
     async def _exec_tool_chain(
         self,

@@ -220,9 +220,11 @@ class ContextManager:
         )
 
     def estimate_tokens(self, messages: List[AIMessage]) -> int:
-        """Estimate token consumption for a list of messages."""
+        """Estimate token consumption for a list of messages including visual inputs."""
         total_chars = sum(len(m.content) + len(m.role) + 4 for m in messages)
-        return max(1, total_chars // _CHARS_PER_TOKEN)
+        # Conservative token estimation for images (standard ~258 tokens per image for vision models)
+        image_tokens = sum(len(m.images) * 258 for m in messages if m.images)
+        return max(1, (total_chars // _CHARS_PER_TOKEN) + image_tokens)
 
     def trim_context(
         self,

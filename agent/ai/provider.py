@@ -14,7 +14,13 @@ from typing import (
     List,
     Optional,
     Set,
+    TYPE_CHECKING,
+    Union,
 )
+
+if TYPE_CHECKING:
+    from jarvis.agent.ai.vision import AIImage
+
 
 
 # ── Capability system ──────────────────────────────────────────────────────────
@@ -102,10 +108,23 @@ class AIToolCall:
 class AIMessage:
     role:    str    # "system" | "user" | "assistant" | "tool"
     content: str
-    name:    Optional[str]              = None   # tool result attribution
-    images:  Optional[List[bytes]]      = None   # vision input
-    tool_call_id: Optional[str]         = None   # tool result correlation
-    tool_calls: Optional[List[AIToolCall]] = None   # assistant tool calls
+    name:    Optional[str]                                  = None   # tool result attribution
+    images:  Optional[List[Union["AIImage", bytes]]]        = None   # vision input
+    tool_call_id: Optional[str]                             = None   # tool result correlation
+    tool_calls: Optional[List[AIToolCall]]                  = None   # assistant tool calls
+
+    def __post_init__(self) -> None:
+        if self.images:
+            from jarvis.agent.ai.vision import AIImage, VisionPreprocessor
+            normalized = []
+            for img in self.images:
+                if isinstance(img, AIImage):
+                    normalized.append(img)
+                elif isinstance(img, (bytes, bytearray)):
+                    normalized.append(VisionPreprocessor.preprocess(bytes(img)))
+                else:
+                    normalized.append(img)
+            self.images = normalized
 
 
 @dataclass
