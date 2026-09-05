@@ -1,0 +1,18 @@
+# jarvis/requirements-api.txt
+# Install with:  pip install -r requirements-api.txt
+# Install voice deps first:  pip install -r requirements-voice.txt
+
+# ── FastAPI stack ─────────────────────────────────────────────────────────────
+fastapi>=0.111.0
+uvicorn[standard]>=0.30.0   # standard = includes websockets + httptools
+websockets>=12.0             # WebSocket protocol (used by uvicorn)
+python-multipart>=0.0.9      # required for form data (file uploads)
+httpx>=0.27.0                # async HTTP client (for testing + agent web calls)
+
+# ── Pydantic / settings ───────────────────────────────────────────────────────
+# Already in requirements-voice.txt:
+#   pydantic>=2.7
+#   pydantic-settings>=2.3
+
+# ── Serialisation ─────────────────────────────────────────────────────────────
+orjson>=3.10                 # fast JSON — FastAPI uses this automatically if installed

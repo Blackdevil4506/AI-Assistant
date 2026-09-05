@@ -1,0 +1,45 @@
+# ── jarvis/requirements-voice.txt ────────────────────────────────────────────
+# Install with:  pip install -r requirements-voice.txt
+#
+# GPU-accelerated STT (recommended if you have an NVIDIA card):
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
+#   pip install faster-whisper
+#
+# CPU-only fallback:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+#   pip install faster-whisper
+
+# ── Core async framework ──────────────────────────────────────────────────────
+pydantic>=2.7
+pydantic-settings>=2.3
+
+# ── Audio I/O ─────────────────────────────────────────────────────────────────
+sounddevice>=0.4.7         # cross-platform audio I/O (uses PortAudio)
+soundfile>=0.12.1          # WAV/FLAC/OGG decode for TTS playback
+scipy>=1.13                # polyphase resampling
+
+# ── Wake word ─────────────────────────────────────────────────────────────────
+pvporcupine>=3.0.2         # Primary — Picovoice wake word engine
+                           # Free key: console.picovoice.ai
+openwakeword>=0.6.0        # Fallback — open source, ONNX
+onnxruntime>=1.18          # Required by openwakeword
+
+# ── VAD ───────────────────────────────────────────────────────────────────────
+silero-vad>=5.1            # Primary VAD — needs torch (install separately above)
+webrtcvad>=2.0.10          # Fallback VAD — pure C, no torch needed
+                           # Windows: pip install webrtcvad-wheels
+
+# ── STT ───────────────────────────────────────────────────────────────────────
+groq>=0.9.0                # Groq Python SDK (Whisper API)
+faster-whisper>=1.0.3      # Local Whisper (CTranslate2) — needs torch above
+
+# ── TTS ───────────────────────────────────────────────────────────────────────
+edge-tts>=6.1.12           # Microsoft Edge TTS — free, no API key
+elevenlabs>=1.9.0          # ElevenLabs SDK — premium quality
+
+# ── Audio decoding (for TTS MP3 playback) ────────────────────────────────────
+pydub>=0.25.1              # MP3 decode fallback — needs ffmpeg on PATH
+
+# ── Optional: install ffmpeg on Windows ───────────────────────────────────────
+# winget install ffmpeg
+# or: choco install ffmpeg
