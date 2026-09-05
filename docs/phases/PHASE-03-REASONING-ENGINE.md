@@ -195,6 +195,8 @@ async def llm_call(
 
 ## Git Checkpoint
 - **Checkpoint Tag**: `phase-3-complete`
+- **Parent Checkpoint**: `ef20175b8053c418624fdd1a2df12f7b55a5a76b` (`phase-2-complete`)
+- **Baseline Commit**: `837f5090afc1b31e074ca6f24315ed0d79017183`
 - **Type**: Historical documentation checkpoint.
 - **Notice**: Checkpoint reconstructed from the current verified repository state and available audit/history artifacts; this commit does not claim to reproduce the original implementation commit.
 
