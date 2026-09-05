@@ -184,6 +184,8 @@ async def remember_fact(fact: str, category: str = "general", importance: int = 
 
 ## Git Checkpoint
 - **Checkpoint Tag**: `phase-2-complete`
+- **Parent Checkpoint**: `8ee6c3b63a2a0d92fdc97255324a75b90cb926e5` (`phase-1-complete`)
+- **Baseline Commit**: `837f5090afc1b31e074ca6f24315ed0d79017183`
 - **Type**: Historical documentation checkpoint.
 - **Notice**: Checkpoint reconstructed from the current verified repository state and available audit/history artifacts; this commit does not claim to reproduce the original implementation commit.
 
