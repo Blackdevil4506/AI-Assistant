@@ -188,6 +188,8 @@ except Exception:
 
 ## Git Checkpoint
 - **Checkpoint Tag**: `phase-4-complete`
+- **Parent Checkpoint**: `2be6ff8e67eba61023160bd5b7595f46397b86aa` (`phase-3-complete`)
+- **Baseline Commit**: `837f5090afc1b31e074ca6f24315ed0d79017183`
 - **Type**: Historical documentation checkpoint.
 - **Notice**: Checkpoint reconstructed from the current verified repository state and available audit/history artifacts; this commit does not claim to reproduce the original implementation commit.
 
