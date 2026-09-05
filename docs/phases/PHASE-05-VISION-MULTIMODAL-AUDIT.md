@@ -129,8 +129,10 @@ Furthermore, while `take_screenshot` captures the screen via Pillow, it merely w
 
 ## Git Checkpoint
 - **Checkpoint Tag**: `phase-5-audit`
-- **Type**: Historical documentation checkpoint.
-- **Notice**: Checkpoint reconstructed from the current verified repository state and available audit/history artifacts; this commit does not claim to reproduce the original implementation commit.
+- **Parent Checkpoint**: `72764c5ffaa6e995b8b9632576bc06048efa785f` (`phase-4-complete`)
+- **Baseline Commit**: `837f5090afc1b31e074ca6f24315ed0d79017183`
+- **Type**: Historical documentation checkpoint (Architecture Audit).
+- **Notice**: Checkpoint reconstructed from the current verified repository state and available audit/history artifacts; this commit documents the completed Phase 5 architecture audit and does not claim to represent the Phase 5 multimodal implementation.
 
 ## Final Verdict
 AUDIT COMPLETE — NEEDS FIXES
