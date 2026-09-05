@@ -119,6 +119,12 @@ class AgentCore:
         self._reasoning = reasoning
         logger.info("ReasoningEngine attached to AgentCore.")
 
+    @property
+    def memory(self) -> "Optional[MemoryManager]":
+        """Return the attached MemoryManager, or None if unconfigured."""
+        return self._memory
+
+
     async def execute_tool(self, tool_name: str, arguments: Dict[str, Any]) -> "ToolResult":
         """
         Public passthrough to ToolDispatcher.execute — the exact signature

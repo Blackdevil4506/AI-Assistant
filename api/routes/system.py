@@ -19,13 +19,21 @@ from fastapi import APIRouter, Request
 from jarvis.api.auth import AuthRequired
 from jarvis.api.schemas import (
     AudioDevice,
+    BatteryMetrics,
     DeviceListResponse,
+    MemoryEntry,
+    MemoryRecentResponse,
+    MemorySearchResponse,
+    MemorySummaryResponse,
     OKResponse,
+    RAMMetrics,
     SettingsPatch,
     SettingsResponse,
+    SystemMetricsResponse,
     SystemStatus,
     PipelineStatus,
 )
+
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["system"])
@@ -177,3 +185,154 @@ async def restart_pipeline(request: Request, _auth: AuthRequired):
 
     logger.info("Pipeline restarted successfully")
     return OKResponse(message="Pipeline restarted")
+
+
+# ── /api/system/metrics ───────────────────────────────────────────────────────
+
+@router.get("/system/metrics", response_model=SystemMetricsResponse)
+async def get_system_metrics(request: Request):
+    """
+    Real-time system hardware telemetry (RAM, Battery, Mode, Uptime)
+    for the Phase 6 Desktop HUD status bar.
+    """
+    import psutil
+    import time
+
+    start_time = getattr(request.app.state, "start_time", time.time())
+    uptime = max(0.0, time.time() - start_time)
+
+    # RAM metrics via psutil
+    try:
+        mem = psutil.virtual_memory()
+        ram = RAMMetrics(
+            total_gb = round(mem.total / (1024 ** 3), 2),
+            used_gb  = round(mem.used / (1024 ** 3), 2),
+            percent  = float(mem.percent),
+        )
+    except Exception as exc:
+        logger.warning(f"Failed to read RAM metrics: {exc}")
+        ram = RAMMetrics()
+
+    # Battery metrics via psutil
+    try:
+        batt = psutil.sensors_battery()
+        if batt is not None:
+            battery = BatteryMetrics(
+                percent       = float(batt.percent),
+                power_plugged = bool(batt.power_plugged),
+                has_battery   = True,
+            )
+        else:
+            battery = BatteryMetrics(percent=None, power_plugged=True, has_battery=False)
+    except Exception as exc:
+        logger.warning(f"Failed to read battery metrics: {exc}")
+        battery = BatteryMetrics(percent=None, power_plugged=True, has_battery=False)
+
+    pipeline = getattr(request.app.state, "pipeline", None)
+    mode = pipeline.state.value if pipeline and hasattr(pipeline, "state") else "idle"
+    cpu = psutil.cpu_percent(interval=None)
+
+    return SystemMetricsResponse(
+        ram         = ram,
+        battery     = battery,
+        cpu_percent = float(cpu),
+        mode        = mode,
+        uptime_s    = round(uptime, 1),
+    )
+
+
+# ── /api/memory/summary ───────────────────────────────────────────────────────
+
+@router.get("/memory/summary", response_model=MemorySummaryResponse)
+async def get_memory_summary(request: Request, _auth: AuthRequired):
+    """Return memory health and layer statistics for the HUD Memory Viewer."""
+    agent = getattr(request.app.state, "agent", None)
+    mem   = getattr(agent, "memory", None) if agent else None
+
+    if mem is None:
+        return MemorySummaryResponse(
+            long_term_backend = "Unconfigured",
+            long_term_healthy = False,
+        )
+
+    try:
+        status_dict = mem.status() if hasattr(mem, "status") else {}
+        health_dict = await mem.health() if hasattr(mem, "health") else {}
+        return MemorySummaryResponse(
+            working_keys      = status_dict.get("working_keys", 0),
+            short_term_turns  = status_dict.get("short_term_turns", 0),
+            short_term_tokens = status_dict.get("short_term_tokens", 0),
+            episodes_stored   = status_dict.get("episodes_stored", 0),
+            long_term_backend = status_dict.get("long_term_backend", "None"),
+            long_term_healthy = health_dict.get("long_term_healthy", True),
+        )
+    except Exception as exc:
+        logger.error(f"Error querying memory summary: {exc}")
+        return MemorySummaryResponse(
+            long_term_backend = "Error",
+            long_term_healthy = False,
+        )
+
+
+# ── /api/memory/search ────────────────────────────────────────────────────────
+
+@router.get("/memory/search", response_model=MemorySearchResponse)
+async def search_memory(
+    request: Request,
+    _auth:   AuthRequired,
+    query:   str = "",
+    top_k:   int = 10,
+):
+    """Search long-term semantic memory chunks for the HUD Settings panel."""
+    if not query.strip():
+        return MemorySearchResponse(results=[], total=0)
+
+    agent = getattr(request.app.state, "agent", None)
+    mem   = getattr(agent, "memory", None) if agent else None
+    if mem is None or not hasattr(mem, "search"):
+        return MemorySearchResponse(results=[], total=0)
+
+    try:
+        chunks = await mem.search(query, top_k=top_k)
+        entries = [
+            MemoryEntry(
+                id         = getattr(c, "id", f"mem-{idx}"),
+                content    = getattr(c, "content", str(c)),
+                layer      = getattr(c, "layer", "long_term"),
+                score      = float(getattr(c, "score", 0.0)),
+                created_at = float(getattr(c, "created_at", 0.0)),
+            )
+            for idx, c in enumerate(chunks)
+        ]
+        return MemorySearchResponse(results=entries, total=len(entries))
+    except Exception as exc:
+        logger.error(f"Memory search failed: {exc}")
+        return MemorySearchResponse(results=[], total=0)
+
+
+# ── /api/memory/recent ────────────────────────────────────────────────────────
+
+@router.get("/memory/recent", response_model=MemoryRecentResponse)
+async def get_recent_memory(
+    request: Request,
+    _auth:   AuthRequired,
+    limit:   int = 10,
+):
+    """Retrieve recent conversation turns and episodic log entries."""
+    agent = getattr(request.app.state, "agent", None)
+    mem   = getattr(agent, "memory", None) if agent else None
+    if mem is None:
+        return MemoryRecentResponse()
+
+    short_turns = []
+    episodes    = []
+
+    try:
+        if hasattr(mem, "_short") and hasattr(mem._short, "get_recent"):
+            short_turns = mem._short.get_recent(limit)
+        if hasattr(mem, "_episodic") and hasattr(mem._episodic, "_episodes"):
+            episodes = list(mem._episodic._episodes[-limit:])
+    except Exception as exc:
+        logger.error(f"Error fetching recent memories: {exc}")
+
+    return MemoryRecentResponse(short_term=short_turns, episodes=episodes)

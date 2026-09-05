@@ -194,6 +194,32 @@ async def websocket_endpoint(
         wake_words = request.app.state.voice_cfg.wake_words,
     )
 
+    # Send initial system telemetry snapshot
+    try:
+        import psutil
+        mem = psutil.virtual_memory()
+        batt = psutil.sensors_battery()
+        await hub.send_to(
+            client_id,
+            "system.stats",
+            ram={
+                "total_gb": round(mem.total / (1024 ** 3), 2),
+                "used_gb":  round(mem.used / (1024 ** 3), 2),
+                "percent":  float(mem.percent),
+            },
+            battery={
+                "percent":       float(batt.percent) if batt else None,
+                "power_plugged": bool(batt.power_plugged) if batt else True,
+                "has_battery":   batt is not None,
+            },
+            cpu_percent=float(psutil.cpu_percent(interval=None)),
+            mode=pipeline.state.value if hasattr(pipeline, "state") else "idle",
+            timestamp=time.time(),
+        )
+    except Exception as exc:
+        logger.debug(f"Initial stats send failed: {exc}")
+
+
     # Block here until the client disconnects
     await hub.listen(client_id)
 

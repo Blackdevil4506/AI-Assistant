@@ -1,0 +1,200 @@
+/**
+ * app.js
+ * ──────
+ * Main coordinator for J.A.R.V.I.S. Desktop HUD.
+ * Bridges WebSocket stream to Visualizer, Terminal, Settings,
+ * Hardware Status Bar, and Fullscreen Overlay.
+ */
+
+import { HUDVisualizer } from './visualizer.js';
+import { JarvisWSClient } from './ws_client.js';
+import { HUDTerminal } from './terminal.js';
+import { HUDSettings } from './settings.js';
+
+document.addEventListener('DOMContentLoaded', () => {
+  // Determine API and WS hosts
+  const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  const apiHost = isLocal ? window.location.hostname : 'localhost';
+  const apiBase = `http://${apiHost}:8765`;
+  const wsUrl = `ws://${apiHost}:8765/ws`;
+
+  // 1. Initialize Subsystems
+  const visualizer = new HUDVisualizer('visualizerCanvas');
+  const wsClient = new JarvisWSClient(wsUrl);
+  const terminal = new HUDTerminal(wsClient);
+  const settings = new HUDSettings(apiBase);
+
+  // Status Bar Elements
+  const ramVal = document.getElementById('ramVal');
+  const ramFill = document.getElementById('ramFill');
+  const batteryVal = document.getElementById('batteryVal');
+  const batteryFill = document.getElementById('batteryFill');
+  const modeVal = document.getElementById('pipelineModeVal');
+  const btnFullscreen = document.getElementById('btnToggleFullscreen');
+
+  // 2. Wire WebSocket Events to Visualizer & Terminal
+  wsClient.on('welcome', (data) => {
+    const initialState = data.state || 'idle';
+    visualizer.setState(initialState, 'Neural uplink established.');
+    if (modeVal) modeVal.innerText = initialState.toUpperCase();
+    terminal.addMessage('system', `Connected to JARVIS Core (ID: ${data.client_id || 'LOCAL'}).`);
+  });
+
+  // Pipeline state changes: listening, thinking, speaking, idle
+  wsClient.on('pipeline.state', (data) => {
+    const state = data.state || 'idle';
+    visualizer.setState(state);
+    if (modeVal) modeVal.innerText = state.toUpperCase();
+  });
+
+  // Live transcript
+  wsClient.on('pipeline.transcript', (data) => {
+    if (data.text) {
+      visualizer.setState('listening', `STT: "${data.text}"`);
+    }
+  });
+
+  // Agent thinking
+  wsClient.on('agent.thinking', (data) => {
+    visualizer.setState('thinking', data.action || 'Analyzing directive...');
+    if (modeVal) modeVal.innerText = 'THINKING';
+  });
+
+  // Agent response
+  wsClient.on('agent.response', (data) => {
+    if (data.text) {
+      visualizer.setState('speaking', 'Vocalizing response.');
+      visualizer.setAudioEnergy(0.85);
+      terminal.addMessage('jarvis', data.text);
+      if (modeVal) modeVal.innerText = 'SPEAKING';
+    }
+  });
+
+  // Tool executions
+  wsClient.on('agent.tool_calls', (data) => {
+    const calls = data.tools || [];
+    const names = calls.map((c) => (typeof c === 'string' ? c : c.name || 'tool')).join(', ');
+    terminal.addMessage('system', `Executing tool: ${names}`, 'TOOL');
+  });
+
+  // Safety confirmation required
+  wsClient.on('agent.confirm_required', (data) => {
+    visualizer.setState('thinking', 'Awaiting safety confirmation.');
+    terminal.showConfirmation(data.action_id, data.description);
+  });
+
+  // TTS End -> transition to idle
+  wsClient.on('pipeline.tts_end', () => {
+    visualizer.setState('idle', 'Monitoring environment.');
+    if (modeVal) modeVal.innerText = 'IDLE';
+  });
+
+  // System alerts / errors
+  wsClient.on('system.alert', (data) => {
+    if (data.level === 'error') {
+      visualizer.setState('error', data.message || 'System fault detected.');
+    }
+    terminal.addMessage('system', data.message || 'System alert', 'ALERT');
+  });
+
+  // Real-time hardware telemetry
+  wsClient.on('system.stats', (data) => {
+    updateSystemStats(data);
+  });
+
+  function updateSystemStats(stats) {
+    if (!stats) return;
+
+    // RAM stats
+    if (stats.ram) {
+      const { used_gb, total_gb, percent } = stats.ram;
+      if (ramVal) ramVal.innerText = `${used_gb} GB / ${total_gb} GB (${percent}%)`;
+      if (ramFill) ramFill.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+    }
+
+    // Battery stats
+    if (stats.battery) {
+      const { percent, power_plugged, has_battery } = stats.battery;
+      if (batteryVal) {
+        if (!has_battery) {
+          batteryVal.innerText = 'A/C POWER';
+        } else {
+          batteryVal.innerText = `${Math.round(percent)}% ${power_plugged ? '(CHARGING)' : ''}`;
+        }
+      }
+      if (batteryFill) {
+        const fillP = has_battery && percent !== null ? percent : 100;
+        batteryFill.style.width = `${Math.min(100, Math.max(0, fillP))}%`;
+      }
+    }
+
+    // Mode
+    if (stats.mode && modeVal) {
+      modeVal.innerText = String(stats.mode).toUpperCase();
+    }
+  }
+
+  // 3. Fallback Periodic REST Polling for telemetry if WS is disconnected
+  setInterval(async () => {
+    if (!wsClient.connected) {
+      try {
+        const res = await fetch(`${apiBase}/api/system/metrics`);
+        if (res.ok) {
+          const metrics = await res.json();
+          updateSystemStats(metrics);
+        }
+      } catch {
+        // Offline
+      }
+    }
+  }, 6000);
+
+  // 4. Fullscreen Overlay Mode (F11 & ESC)
+  function toggleFullscreenOverlay() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+      document.body.classList.add('overlay-active');
+    } else {
+      if (document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+      document.body.classList.remove('overlay-active');
+    }
+  }
+
+  if (btnFullscreen) {
+    btnFullscreen.addEventListener('click', toggleFullscreenOverlay);
+  }
+
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) {
+      document.body.classList.remove('overlay-active');
+    } else {
+      document.body.classList.add('overlay-active');
+    }
+  });
+
+  // 5. Global Hotkeys: Ctrl+K / Escape / F11
+  document.addEventListener('keydown', (e) => {
+    // Ctrl+K: Toggle terminal
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      terminal.toggle();
+    }
+    // Escape: Close panels or exit overlay
+    if (e.key === 'Escape') {
+      let closedPanel = false;
+      if (terminal.panel.classList.contains('active')) {
+        terminal.close();
+        closedPanel = true;
+      }
+      if (settings.panel.classList.contains('active')) {
+        settings.close();
+        closedPanel = true;
+      }
+      if (!closedPanel && document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+  });
+});

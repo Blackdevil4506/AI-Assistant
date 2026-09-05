@@ -75,9 +75,23 @@ async def lifespan(app: FastAPI):
     from jarvis.core.agent_config import get_agent_config
 
     agent_cfg = get_agent_config()
-    agent     = AgentCore(agent_cfg, bus)
 
-    # Store agent on app.state so routes can relay confirmations
+    # Try initializing memory if not already provided
+    memory = None
+    try:
+        from jarvis.memory.manager import MemoryManager, _default_store_dir
+        from jarvis.memory.embeddings.gemini import GeminiEmbeddingProvider
+        from jarvis.memory.adapters.chroma import ChromaLongTermAdapter
+        embed_provider = GeminiEmbeddingProvider()
+        store_dir = _default_store_dir() / "chroma"
+        long_term = ChromaLongTermAdapter(store_dir=store_dir, embedding_provider=embed_provider)
+        memory = MemoryManager(long_term=long_term)
+    except Exception as exc:
+        logger.debug(f"MemoryManager optional init in server lifespan: {exc}")
+
+    agent = AgentCore(agent_cfg, bus, memory=memory)
+
+    # Store agent on app.state so routes can reach memory and relay confirmations
     app.state.agent = agent
 
     # Build pipeline and wire in agent
@@ -98,6 +112,36 @@ async def lifespan(app: FastAPI):
         name="voice_pipeline",
     )
 
+    # Background periodic system hardware stats broadcaster for Desktop HUD
+    async def _metrics_broadcaster():
+        import psutil
+        while True:
+            await asyncio.sleep(4.0)
+            if hub.client_count > 0:
+                try:
+                    mem = psutil.virtual_memory()
+                    batt = psutil.sensors_battery()
+                    stats = {
+                        "ram": {
+                            "total_gb": round(mem.total / (1024 ** 3), 2),
+                            "used_gb":  round(mem.used / (1024 ** 3), 2),
+                            "percent":  float(mem.percent),
+                        },
+                        "battery": {
+                            "percent":       float(batt.percent) if batt else None,
+                            "power_plugged": bool(batt.power_plugged) if batt else True,
+                            "has_battery":   batt is not None,
+                        },
+                        "cpu_percent": float(psutil.cpu_percent(interval=None)),
+                        "mode": pipeline.state.value if hasattr(pipeline, "state") else "idle",
+                        "timestamp": time.time(),
+                    }
+                    await bus.emit("system.stats", **stats)
+                except Exception as exc:
+                    logger.debug(f"Metrics broadcast error: {exc}")
+
+    metrics_task = asyncio.create_task(_metrics_broadcaster(), name="metrics_broadcaster")
+
     logger.info(
         f"JARVIS server started  |  "
         f"http://{api_cfg.host}:{api_cfg.port}  |  "
@@ -107,6 +151,12 @@ async def lifespan(app: FastAPI):
     yield  # ─── server is live ───
 
     logger.info("JARVIS server shutting down…")
+    metrics_task.cancel()
+    try:
+        await metrics_task
+    except asyncio.CancelledError:
+        pass
+
     if app.state.pipeline_task and not app.state.pipeline_task.done():
         app.state.pipeline_task.cancel()
         try:
@@ -115,6 +165,7 @@ async def lifespan(app: FastAPI):
             pass
     await pipeline.stop()
     logger.info("JARVIS server stopped cleanly")
+
 
 
 # ── Stub agent (replaced by real agent in production) ─────────────────────────

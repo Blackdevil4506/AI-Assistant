@@ -131,6 +131,28 @@ class SettingsResponse(BaseModel):
     edge_voice:         str
 
 
+# ── REST: /api/system/metrics ───────────────────────────────────────────────────
+
+class RAMMetrics(BaseModel):
+    total_gb: float = 0.0
+    used_gb:  float = 0.0
+    percent:  float = 0.0
+
+
+class BatteryMetrics(BaseModel):
+    percent:       Optional[float] = None
+    power_plugged: Optional[bool]  = None
+    has_battery:   bool            = False
+
+
+class SystemMetricsResponse(BaseModel):
+    ram:         RAMMetrics
+    battery:     BatteryMetrics
+    cpu_percent: float = 0.0
+    mode:        str   = "idle"
+    uptime_s:    float = 0.0
+
+
 # ── REST: /api/memory ─────────────────────────────────────────────────────────
 
 class MemorySearchRequest(BaseModel):
@@ -140,16 +162,30 @@ class MemorySearchRequest(BaseModel):
 
 
 class MemoryEntry(BaseModel):
-    id:        str
-    content:   str
-    layer:     str
-    score:     float = 0.0
+    id:         str
+    content:    str
+    layer:      str
+    score:      float = 0.0
     created_at: float = 0.0
 
 
 class MemorySearchResponse(BaseModel):
     results: List[MemoryEntry]
     total:   int
+
+
+class MemorySummaryResponse(BaseModel):
+    working_keys:      int  = 0
+    short_term_turns:  int  = 0
+    short_term_tokens: int  = 0
+    episodes_stored:   int  = 0
+    long_term_backend: str  = "None"
+    long_term_healthy: bool = True
+
+
+class MemoryRecentResponse(BaseModel):
+    short_term: List[Dict[str, str]] = Field(default_factory=list)
+    episodes:   List[Dict[str, Any]] = Field(default_factory=list)
 
 
 # ── REST: generic responses ───────────────────────────────────────────────────
