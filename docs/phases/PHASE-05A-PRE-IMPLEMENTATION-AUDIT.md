@@ -194,9 +194,12 @@ To prove that an `AIRequest` containing an image triggers `ProviderCapability.VI
 
 ## Git Checkpoint
 - **Checkpoint Tag**: `phase-5a-audit`
-- **Type**: Historical documentation checkpoint.
-- **Notice**: Checkpoint reconstructed from the current verified repository state and available audit/history artifacts; this commit does not claim to reproduce the original implementation commit.
+- **Parent Checkpoint**: `86cb8b7ca8504b2d7b8d7e8878b9b1777c831acd` (`phase-5-audit`)
+- **Baseline Commit**: `837f5090afc1b31e074ca6f24315ed0d79017183`
+- **Type**: Historical documentation checkpoint (Pre-Implementation Audit).
+- **Notice**: Checkpoint reconstructed from the current verified repository state and available audit/history artifacts; this commit documents the Phase 5A pre-implementation dependency audit and does not claim to reproduce or represent the Phase 5B implementation commit.
 
 ## Final Verdict
-AUDIT COMPLETE — READY
+AUDIT COMPLETE — READY FOR IMPLEMENTATION
 The dependency audit is complete. All call sites, signature constraints, and backward-compatibility shims are mapped and ready for implementation.
+
