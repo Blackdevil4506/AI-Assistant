@@ -169,7 +169,7 @@ class ProactivityEngine(ServiceModule):
                 category   = "network",
             )
 
-        # 2. Activity events (toasts, emails)
+        # 2. Activity events (toasts, emails, messages)
         @self._bus.on("activity.event")
         async def _on_activity(title: str = "", content: str = "", provider: str = "", **_):
             await self.process_signal(
@@ -177,6 +177,16 @@ class ProactivityEngine(ServiceModule):
                 message    = content,
                 importance = EventImportance.NORMAL,
                 category   = f"activity.{provider}",
+            )
+
+        # 3. Persistent Scheduler triggers & daily briefings
+        @self._bus.on("scheduler.triggered")
+        async def _on_scheduler_trigger(name: str = "", objective: str = "", **_):
+            await self.process_signal(
+                title      = f"Scheduled Objective: {name}",
+                message    = f"Initiating scheduled task '{name}': {objective}, sir.",
+                importance = EventImportance.NORMAL,
+                category   = "scheduler",
             )
 
     # ── Signal Processing & Interruption Evaluation ───────────────────────────

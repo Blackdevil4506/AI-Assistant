@@ -330,17 +330,27 @@ class JARVISLauncher:
             app=self._app, host=api_cfg.host, port=api_cfg.port  #             voice_pipeline
         ))
 
-        # ── Phase 7 Supervisors ───────────────────────────────────────────────
+        # ── Phase 7 & 8 Supervisors & Providers ───────────────────────────────
         from jarvis.runtime.system_health import SystemHealthSupervisor
         from jarvis.runtime.activity_supervisor import PersonalActivitySupervisor, WindowsNotificationProvider
         from jarvis.runtime.proactivity import ProactivityEngine
         from jarvis.runtime.security_copilot import SecurityCoPilot
+        from jarvis.runtime.communications import GmailProvider, OutlookProvider, WhatsAppProvider, TelegramProvider, DiscordProvider
+        from jarvis.runtime.media import SpotifyProvider, YouTubeProvider
+        from jarvis.runtime.scheduler import PersistentScheduler
 
         health_sup = SystemHealthSupervisor(bus)
         self._sm.register(health_sup)
 
         activity_sup = PersonalActivitySupervisor(bus)
         activity_sup.register_provider(WindowsNotificationProvider())
+        activity_sup.register_provider(GmailProvider())
+        activity_sup.register_provider(OutlookProvider())
+        activity_sup.register_provider(WhatsAppProvider())
+        activity_sup.register_provider(TelegramProvider())
+        activity_sup.register_provider(DiscordProvider())
+        activity_sup.register_provider(SpotifyProvider())
+        activity_sup.register_provider(YouTubeProvider())
         self._sm.register(activity_sup)
 
         proactivity = ProactivityEngine(bus, voice_pipeline=self._pipeline)
@@ -348,6 +358,9 @@ class JARVISLauncher:
 
         security_copilot = SecurityCoPilot(bus)
         self._sm.register(security_copilot)
+
+        scheduler = PersistentScheduler(bus)
+        self._sm.register(scheduler)
 
         for extra in self._extras:
             self._sm.register(extra)
