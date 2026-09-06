@@ -1,16 +1,21 @@
 package com.jarvis.companion
 
+import com.jarvis.companion.capability.CapabilityAuthLevel
+import com.jarvis.companion.capability.CapabilityAvailability
+import com.jarvis.companion.capability.TemporalParser
 import com.jarvis.companion.state.MobileMission
 import com.jarvis.companion.state.MobileMissionSyncState
-import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.TimeZone
 
 /**
  * Pure Kotlin Unit Tests for Mobile JARVIS Runtime components:
  * - MobileMission state transitions and JSON serialization
  * - MobileMissionSyncState lifecycle
  * - Protocol sequence invariants
+ * - TemporalParser relative and absolute date arithmetic
+ * - CapabilityAuthLevel and CapabilityAvailability taxonomy
  */
 class MobileRuntimePureUnitTest {
 
@@ -76,5 +81,87 @@ class MobileRuntimePureUnitTest {
         assertTrue(modes.contains(com.jarvis.companion.runtime.OperatingMode.CORE_CONNECTING))
         assertTrue(modes.contains(com.jarvis.companion.runtime.OperatingMode.CORE_CONNECTED))
         assertTrue(modes.contains(com.jarvis.companion.runtime.OperatingMode.DEGRADED))
+    }
+
+    @Test
+    fun testTemporalParserMinutesOffset() {
+        val baseMs = 1700000000000L
+        val parsed = TemporalParser.parseTargetEpochMs("remind me in 20 minutes", baseTimeMs = baseMs)
+        assertEquals(baseMs + 20 * 60 * 1000L, parsed)
+    }
+
+    @Test
+    fun testTemporalParserTomorrowAt8() {
+        val baseMs = 1700000000000L
+        val tz = TimeZone.getTimeZone("UTC")
+        val parsed = TemporalParser.parseTargetEpochMs("remind me tomorrow at 8 pm", baseTimeMs = baseMs, timeZone = tz)
+        assertTrue(parsed > baseMs)
+        // Ensure difference is at least 12 hours away
+        assertTrue((parsed - baseMs) >= 12 * 3600 * 1000L)
+    }
+
+    @Test
+    fun testCapabilityTaxonomyEnums() {
+        assertEquals(3, CapabilityAuthLevel.values().size)
+        assertTrue(CapabilityAuthLevel.values().contains(CapabilityAuthLevel.AUTONOMOUS))
+        assertTrue(CapabilityAuthLevel.values().contains(CapabilityAuthLevel.CONFIRM_REQUIRED))
+        assertTrue(CapabilityAuthLevel.values().contains(CapabilityAuthLevel.DENY))
+
+        assertEquals(6, CapabilityAvailability.values().size)
+        assertTrue(CapabilityAvailability.values().contains(CapabilityAvailability.AVAILABLE))
+        assertTrue(CapabilityAvailability.values().contains(CapabilityAvailability.PERMISSION_REQUIRED))
+        assertTrue(CapabilityAvailability.values().contains(CapabilityAvailability.AUTHORIZATION_REQUIRED))
+    }
+
+    @Test
+    fun testSemanticIntentParserTelephonyVariations() {
+        val i1 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("Call Appa.")
+        assertEquals(com.jarvis.companion.capability.UserIntent.CALL_CONTACT, i1.intent)
+        assertEquals("Appa", i1.parameters["target"])
+
+        val i2 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("Can you give Appa a ring?")
+        assertEquals(com.jarvis.companion.capability.UserIntent.CALL_CONTACT, i2.intent)
+        assertEquals("Appa", i2.parameters["target"])
+
+        val i3 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("Please call my father")
+        assertEquals(com.jarvis.companion.capability.UserIntent.CALL_CONTACT, i3.intent)
+        assertEquals("my father", i3.parameters["target"])
+
+        val i4 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("JARVIS, connect me to Appa")
+        assertEquals(com.jarvis.companion.capability.UserIntent.CALL_CONTACT, i4.intent)
+        assertEquals("Appa", i4.parameters["target"])
+    }
+
+    @Test
+    fun testSemanticIntentParserSmsVariations() {
+        val s1 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("Send Appa a text saying I'll be home late")
+        assertEquals(com.jarvis.companion.capability.UserIntent.SEND_SMS, s1.intent)
+        assertEquals("Appa", s1.parameters["recipient"])
+        assertEquals("I'll be home late", s1.parameters["message"])
+
+        val s2 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("Tell Appa that I'll be home late")
+        assertEquals(com.jarvis.companion.capability.UserIntent.SEND_SMS, s2.intent)
+        assertEquals("Appa", s2.parameters["recipient"])
+        assertEquals("I'll be home late", s2.parameters["message"])
+
+        val s3 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("Draft a text to Mom saying I am on my way")
+        assertEquals(com.jarvis.companion.capability.UserIntent.DRAFT_SMS, s3.intent)
+        assertEquals("draft_sms", s3.operation)
+        assertEquals("Mom", s3.parameters["recipient"])
+    }
+
+    @Test
+    fun testSemanticIntentParserMediaAndSchedule() {
+        val m1 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("Play music")
+        assertEquals(com.jarvis.companion.capability.UserIntent.MEDIA_CONTROL, m1.intent)
+        assertEquals("play", m1.operation)
+
+        val m2 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("Pause audio")
+        assertEquals(com.jarvis.companion.capability.UserIntent.MEDIA_CONTROL, m2.intent)
+        assertEquals("pause", m2.operation)
+
+        val c1 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("What's on my calendar tomorrow?")
+        assertEquals(com.jarvis.companion.capability.UserIntent.CHECK_SCHEDULE, c1.intent)
+        assertEquals("list_events", c1.operation)
     }
 }
