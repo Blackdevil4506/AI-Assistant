@@ -15,6 +15,9 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun JarvisDashboardScreen(
     connectionStatus: String,
+    operatingMode: String = "MOBILE_STANDALONE",
+    aiProvider: String = "gemini_cloud",
+    localAiStatus: String = "UNAVAILABLE",
     activeMissions: List<String>,
     onExecuteTerminal: (String) -> Unit,
     onVoiceTrigger: () -> Unit
@@ -39,11 +42,29 @@ fun JarvisDashboardScreen(
                 fontSize = 24.sp,
                 style = MaterialTheme.typography.titleLarge
             )
-            Badge(
-                containerColor = if (connectionStatus == "CONNECTED") Color(0xFF00E676) else Color(0xFFFF5252)
-            ) {
-                Text(connectionStatus, color = Color.Black, modifier = Modifier.padding(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Badge(
+                    containerColor = if (operatingMode == "CORE_CONNECTED") Color(0xFF00E676) else Color(0xFFFFB300)
+                ) {
+                    Text(operatingMode, color = Color.Black, modifier = Modifier.padding(4.dp))
+                }
+                Badge(
+                    containerColor = if (connectionStatus == "CONNECTED") Color(0xFF00E676) else Color(0xFFFF5252)
+                ) {
+                    Text(connectionStatus, color = Color.Black, modifier = Modifier.padding(4.dp))
+                }
             }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Provider & Local AI status chip
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("AI: $aiProvider", color = Color(0xFF8B949E), fontSize = 12.sp)
+            Text("Nano: $localAiStatus", color = Color(0xFF8B949E), fontSize = 12.sp)
         }
 
         Spacer(modifier = Modifier.height(16.dp))

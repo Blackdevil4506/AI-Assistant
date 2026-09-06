@@ -109,6 +109,13 @@ class JarvisClient(
         webSocket?.send(msg.toString())
     }
 
+    fun sendRawMessage(json: JSONObject) {
+        if (!json.has("sequence_num")) {
+            json.put("sequence_num", sequenceCounter.incrementAndGet())
+        }
+        webSocket?.send(json.toString())
+    }
+
     private fun handleIncomingMessage(text: String) {
         try {
             val json = JSONObject(text)

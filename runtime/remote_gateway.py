@@ -55,7 +55,8 @@ class RemoteGatewayService(ServiceModule):
         command_tracker: CommandTracker,
         terminal: SupervisedRemoteTerminal,
         bus: Any,
-        pairing_manager: Optional[PairingCeremonyManager] = None
+        pairing_manager: Optional[PairingCeremonyManager] = None,
+        mission_store: Optional[Any] = None
     ) -> None:
         self.transport = transport
         self.registry = registry
@@ -65,6 +66,7 @@ class RemoteGatewayService(ServiceModule):
         self.terminal = terminal
         self.bus = bus
         self.pairing_manager = pairing_manager or PairingCeremonyManager(registry)
+        self.mission_store = mission_store
 
         self._active_peer_sessions: Dict[str, str] = {} # peer_id -> session_id
         self._session_peers: Dict[str, str] = {}        # session_id -> peer_id
@@ -408,6 +410,21 @@ class RemoteGatewayService(ServiceModule):
 
             # Autonomous execution
             await self._execute_terminal_command(peer_id, session.device_id, client_command_id, raw_cmd, payload.get("working_dir"))
+        elif command_type == "MISSION_RECONCILIATION":
+            prov_id = payload.get("provisional_id", "mob_unknown")
+            title = payload.get("title", "Provisional Mobile Mission")
+            canonical_id = f"msn_canon_{prov_id}"
+            receipt = {
+                "provisional_id": prov_id,
+                "canonical_mission_id": canonical_id,
+                "status": "ACCEPTED",
+                "reconciled_at": datetime.datetime.now(datetime.timezone.utc).isoformat()
+            }
+            rec = self.command_tracker.transition_state(
+                client_command_id, CommandState.SUCCEEDED,
+                result_receipt=receipt
+            )
+            await self._send_command_status(peer_id, rec)
         else:
             # Unsupported command type for Phase 9 remote terminal
             rec = self.command_tracker.transition_state(
