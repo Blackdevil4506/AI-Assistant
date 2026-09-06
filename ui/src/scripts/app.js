@@ -97,6 +97,28 @@ document.addEventListener('DOMContentLoaded', () => {
     terminal.addMessage('system', data.message || 'System alert', 'ALERT');
   });
 
+  // Phase 7: Proactivity alerts
+  wsClient.on('proactivity.alert', (data) => {
+    const alert = data.alert || {};
+    const imp = alert.importance || data.importance || 'NORMAL';
+    if (imp === 'CRITICAL') {
+      visualizer.setState('error', data.message || alert.message || 'Critical alert');
+    }
+    terminal.addMessage('jarvis', `[${imp}] ${data.message || alert.message || data.title}`, 'PROACTIVE');
+  });
+
+  // Phase 7: Security co-pilot findings
+  wsClient.on('security.finding', (data) => {
+    const finding = data.finding || {};
+    const lvl = data.threat_level || finding.threat_level || 'LOW';
+    terminal.addMessage('system', `[SECURITY ${lvl}] ${data.title || finding.title}: ${finding.description || ''}`, 'SECURITY');
+  });
+
+  // Phase 7: Personal Activity notifications
+  wsClient.on('activity.event', (data) => {
+    terminal.addMessage('system', `[${(data.provider || 'ACTIVITY').toUpperCase()}] ${data.title}: ${data.content || ''}`, 'ACTIVITY');
+  });
+
   // Real-time hardware telemetry
   wsClient.on('system.stats', (data) => {
     updateSystemStats(data);

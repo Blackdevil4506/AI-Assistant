@@ -330,6 +330,25 @@ class JARVISLauncher:
             app=self._app, host=api_cfg.host, port=api_cfg.port  #             voice_pipeline
         ))
 
+        # ── Phase 7 Supervisors ───────────────────────────────────────────────
+        from jarvis.runtime.system_health import SystemHealthSupervisor
+        from jarvis.runtime.activity_supervisor import PersonalActivitySupervisor, WindowsNotificationProvider
+        from jarvis.runtime.proactivity import ProactivityEngine
+        from jarvis.runtime.security_copilot import SecurityCoPilot
+
+        health_sup = SystemHealthSupervisor(bus)
+        self._sm.register(health_sup)
+
+        activity_sup = PersonalActivitySupervisor(bus)
+        activity_sup.register_provider(WindowsNotificationProvider())
+        self._sm.register(activity_sup)
+
+        proactivity = ProactivityEngine(bus, voice_pipeline=self._pipeline)
+        self._sm.register(proactivity)
+
+        security_copilot = SecurityCoPilot(bus)
+        self._sm.register(security_copilot)
+
         for extra in self._extras:
             self._sm.register(extra)
             logger.info(f"Extra service registered: {extra.name}")
