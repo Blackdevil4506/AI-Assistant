@@ -107,6 +107,7 @@ enum class UserIntent {
     DEVICE_TELEMETRY,
     SET_REMINDER,
     SET_TIMER,
+    WORKSPACE_QUERY,
     GENERAL_QUERY,
     UNKNOWN
 }

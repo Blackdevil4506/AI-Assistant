@@ -95,7 +95,7 @@ object SemanticIntentParser {
         }
 
         // 4. Media Playback Intents
-        // Patterns: "play music", "pause audio", "stop playback", "next track", "skip song", "resume audio"
+        // Patterns: "play music", "pause audio", "pause that", "what's playing", "stop playback", "next track", "skip song", "resume audio"
         if (lower.startsWith("play music") || lower == "play" || lower.startsWith("resume")) {
             return IntentRequest(
                 intent = UserIntent.MEDIA_CONTROL,
@@ -105,11 +105,20 @@ object SemanticIntentParser {
                 source = "semantic_media_parser"
             )
         }
-        if (lower.startsWith("pause") || lower.startsWith("stop music") || lower == "stop audio") {
+        if (lower.startsWith("pause") || lower == "pause that" || lower.startsWith("stop music") || lower == "stop audio") {
             return IntentRequest(
                 intent = UserIntent.MEDIA_CONTROL,
                 capabilityId = "android_media",
                 operation = "pause",
+                confidence = 0.95f,
+                source = "semantic_media_parser"
+            )
+        }
+        if (lower.contains("what's playing") || lower.contains("what is playing") || lower == "media status") {
+            return IntentRequest(
+                intent = UserIntent.MEDIA_CONTROL,
+                capabilityId = "android_media",
+                operation = "get_status",
                 confidence = 0.95f,
                 source = "semantic_media_parser"
             )
@@ -134,7 +143,7 @@ object SemanticIntentParser {
         }
 
         // 5. Device Telemetry Intents
-        // Patterns: "what is my battery", "how much battery", "device status", "telemetry"
+        // Patterns: "what is my battery", "what's my battery", "what is my battery level", "how much battery", "device status", "telemetry"
         if (lower.contains("battery") || lower.contains("device status") || lower.contains("telemetry")) {
             return IntentRequest(
                 intent = UserIntent.DEVICE_TELEMETRY,
@@ -146,10 +155,18 @@ object SemanticIntentParser {
         }
 
         // 6. Alarms / Timers / Reminders
-        // Patterns: "remind me in 20 minutes", "set a reminder for...", "wake me at 8", "set a timer for 10 minutes"
-        if (lower.startsWith("set a timer for ") || lower.contains("timer for ")) {
-            val numStr = lower.substringAfter("timer for ").substringBefore(" ").trim()
-            val mins = numStr.toIntOrNull() ?: 1
+        // Patterns: "start a 10 minute timer", "set a timer for ten minutes", "set a timer for 10 minutes", "wake me up at 7 tomorrow"
+        if (lower.contains("timer")) {
+            val numWords = mapOf("one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "ten" to 10, "fifteen" to 15, "twenty" to 20, "thirty" to 30)
+            val digitsMatch = Regex("(\\d+)\\s*(?:minute|min|m)").find(lower)
+            val wordMatch = Regex("(one|two|three|four|five|ten|fifteen|twenty|thirty)\\s*(?:minute|min|m)").find(lower)
+
+            val mins = when {
+                digitsMatch != null -> digitsMatch.groupValues[1].toIntOrNull() ?: 10
+                wordMatch != null -> numWords[wordMatch.groupValues[1]] ?: 10
+                else -> 10
+            }
+
             return IntentRequest(
                 intent = UserIntent.SET_TIMER,
                 capabilityId = "android_alarms_timers",
@@ -160,10 +177,10 @@ object SemanticIntentParser {
             )
         }
 
-        if (lower.startsWith("remind me to ") || lower.contains("set a reminder") || lower.startsWith("wake me ")) {
+        if (lower.startsWith("remind me to ") || lower.contains("set a reminder") || lower.startsWith("wake me")) {
             val reminderTitle = if (lower.startsWith("remind me to ")) {
                 tClean.substringAfter("remind me to ").substringBefore(" at ").substringBefore(" tomorrow").substringBefore(" in ").trim()
-            } else if (lower.startsWith("wake me ")) {
+            } else if (lower.startsWith("wake me")) {
                 "Wake up"
             } else {
                 "Follow up"
@@ -177,6 +194,19 @@ object SemanticIntentParser {
                 parameters = mapOf("title" to reminderTitle, "epoch_ms" to targetEpoch),
                 confidence = 0.93f,
                 source = "semantic_reminder_parser"
+            )
+        }
+
+        // 7. Workstation / Core Queries
+        // Patterns: "find that PDF I downloaded last week", "search my workstation", "check my project files"
+        if (lower.contains("workstation") || lower.contains("downloaded last week") || lower.contains("project files") || lower.contains("on my pc") || lower.contains("on my laptop")) {
+            return IntentRequest(
+                intent = UserIntent.WORKSPACE_QUERY,
+                capabilityId = null,
+                operation = "workstation_query",
+                parameters = mapOf("query" to tClean),
+                confidence = 0.90f,
+                source = "semantic_workspace_parser"
             )
         }
 

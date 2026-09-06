@@ -164,4 +164,63 @@ class MobileRuntimePureUnitTest {
         assertEquals(com.jarvis.companion.capability.UserIntent.CHECK_SCHEDULE, c1.intent)
         assertEquals("list_events", c1.operation)
     }
+
+    @Test
+    fun testConversationalContextManagerConfirmAndCancel() {
+        val ctxMgr = com.jarvis.companion.conversation.ConversationalContextManager()
+        val dummyIntent = com.jarvis.companion.capability.IntentRequest(
+            intent = com.jarvis.companion.capability.UserIntent.CALL_CONTACT,
+            capabilityId = "android_telephony_calls",
+            operation = "initiate_call",
+            parameters = mapOf("target" to "Appa")
+        )
+
+        // 1. Set pending confirmation
+        val pending = ctxMgr.setPendingConfirmation(dummyIntent, "Call Appa?")
+        assertNotNull(pending)
+        assertFalse(pending.isExpired())
+
+        // 2. Negative test: "Don't call Appa" must NOT confirm
+        val negRes = ctxMgr.evaluateUtterance("Don't call Appa")
+        assertTrue(negRes is com.jarvis.companion.conversation.ConversationalContextManager.ConfirmationResolution.Cancelled)
+        assertNull(ctxMgr.getPendingConfirmation())
+
+        // 3. Set another pending confirmation
+        ctxMgr.setPendingConfirmation(dummyIntent, "Call Appa?")
+        // 4. Affirmative test: "Yes" confirms
+        val affRes = ctxMgr.evaluateUtterance("Yes")
+        assertTrue(affRes is com.jarvis.companion.conversation.ConversationalContextManager.ConfirmationResolution.Confirmed)
+        assertEquals(dummyIntent, (affRes as com.jarvis.companion.conversation.ConversationalContextManager.ConfirmationResolution.Confirmed).intentRequest)
+
+        // 5. Duplicate confirmation: second "Yes" should not execute anything
+        val dupRes = ctxMgr.evaluateUtterance("Yes")
+        assertTrue(dupRes is com.jarvis.companion.conversation.ConversationalContextManager.ConfirmationResolution.NoPendingAction)
+    }
+
+    @Test
+    fun testModelOutputValidatorRejectsArbitraryCapability() {
+        val maliciousIntent = com.jarvis.companion.capability.IntentRequest(
+            intent = com.jarvis.companion.capability.UserIntent.GENERAL_QUERY,
+            capabilityId = "execute_shell",
+            operation = "wipe_disk",
+            parameters = mapOf("cmd" to "rm -rf /")
+        )
+        val res = com.jarvis.companion.ai.ModelOutputValidator.validateIntent(maliciousIntent)
+        assertTrue(res is com.jarvis.companion.ai.ModelOutputValidator.ValidationResult.Rejected)
+        assertTrue((res as com.jarvis.companion.ai.ModelOutputValidator.ValidationResult.Rejected).reason.contains("Unauthorized"))
+    }
+
+    @Test
+    fun testSemanticIntentParserVoiceExtensions() {
+        val t1 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("start a 10 minute timer")
+        assertEquals(com.jarvis.companion.capability.UserIntent.SET_TIMER, t1.intent)
+        assertEquals(600, t1.parameters["duration_seconds"])
+
+        val b1 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("what's my battery?")
+        assertEquals(com.jarvis.companion.capability.UserIntent.DEVICE_TELEMETRY, b1.intent)
+
+        val w1 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("find that PDF I downloaded last week")
+        assertEquals(com.jarvis.companion.capability.UserIntent.WORKSPACE_QUERY, w1.intent)
+    }
 }
+

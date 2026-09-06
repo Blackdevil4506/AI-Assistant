@@ -2,73 +2,55 @@ package com.jarvis.companion.ai
 
 /**
  * Mobile AI Router for Android.
- * Evaluates directive characteristics and selects the appropriate provider:
- * 1. Gemini Nano (if available on-device and task is simple/private/offline)
- * 2. Gemini Cloud (general conversational intelligence and multimodal perception)
- * 3. Core Delegation (Windows-specific tasks, project analysis, or deep workstation queries)
+ * Evaluates directive characteristics and selects the appropriate intelligence backend:
+ * 1. Gemini Nano (on-device local inference when hardware and model are ready)
+ * 2. Gemini Cloud (conversational intelligence when network online and credentials configured)
+ *
+ * NOTE: Windows Core is an execution environment and delegation target, not an AI provider.
+ * Core delegation is evaluated by Capability Resolution / VoiceInteractionController.
  */
 class MobileAIRouter(
     val nanoProvider: GeminiNanoProvider,
-    val cloudProvider: GeminiCloudProvider,
-    val coreDelegationProvider: CoreDelegationProvider
+    val cloudProvider: GeminiCloudProvider
 ) {
 
-    enum class RoutingDecisionReason {
-        PREFER_LOCAL_NANO,
-        OFFLINE_FALLBACK_NANO,
-        CLOUD_GENERAL_INTELLIGENCE,
-        CORE_DELEGATION_REQUIRED,
-        ALL_PROVIDERS_UNAVAILABLE
+    enum class IntelligenceTier {
+        ON_DEVICE_NANO,
+        CLOUD_GEMINI,
+        OFFLINE_DEGRADED_NANO,
+        ALL_INTELLIGENCE_UNAVAILABLE
     }
 
     data class RouterSelection(
         val provider: AIProvider?,
-        val reason: RoutingDecisionReason
+        val tier: IntelligenceTier
     )
 
-    suspend fun selectProvider(prompt: String, forceLocal: Boolean = false): RouterSelection {
-        val pClean = prompt.trim().lowercase()
-
-        // 1. Check if task requires Windows Core delegation
-        val isCoreSpecific = pClean.contains("on my pc") ||
-                             pClean.contains("on my computer") ||
-                             pClean.contains("on windows") ||
-                             pClean.contains("workspace") ||
-                             pClean.contains("shut down my laptop") ||
-                             pClean.contains("restart my pc")
-
-        if (isCoreSpecific && coreDelegationProvider.isAvailable()) {
-            return RouterSelection(coreDelegationProvider, RoutingDecisionReason.CORE_DELEGATION_REQUIRED)
-        }
-
-        // 2. Check if local inference is forced or preferred
+    suspend fun selectIntelligenceBackend(forceLocal: Boolean = false): RouterSelection {
+        // 1. Check if local inference is forced or available
         if (forceLocal || nanoProvider.isAvailable()) {
             if (nanoProvider.isAvailable()) {
-                return RouterSelection(nanoProvider, RoutingDecisionReason.PREFER_LOCAL_NANO)
+                return RouterSelection(nanoProvider, IntelligenceTier.ON_DEVICE_NANO)
             }
         }
 
-        // 3. Check Cloud provider
+        // 2. Check Cloud provider
         if (cloudProvider.isAvailable()) {
-            return RouterSelection(cloudProvider, RoutingDecisionReason.CLOUD_GENERAL_INTELLIGENCE)
+            return RouterSelection(cloudProvider, IntelligenceTier.CLOUD_GEMINI)
         }
 
-        // 4. Fallback to Core delegation if online
-        if (coreDelegationProvider.isAvailable()) {
-            return RouterSelection(coreDelegationProvider, RoutingDecisionReason.CORE_DELEGATION_REQUIRED)
-        }
-
-        // 5. Fallback to on-device Nano even if degraded
+        // 3. Fallback to on-device Nano even if degraded
         if (nanoProvider.supportsGeminiNano()) {
-            return RouterSelection(nanoProvider, RoutingDecisionReason.OFFLINE_FALLBACK_NANO)
+            return RouterSelection(nanoProvider, IntelligenceTier.OFFLINE_DEGRADED_NANO)
         }
 
-        return RouterSelection(null, RoutingDecisionReason.ALL_PROVIDERS_UNAVAILABLE)
+        return RouterSelection(null, IntelligenceTier.ALL_INTELLIGENCE_UNAVAILABLE)
     }
 
     suspend fun routeAndExecute(request: AIRequestPayload): AIResponsePayload {
-        val selection = selectProvider(request.prompt, request.requireLocal)
-        val provider = selection.provider ?: throw IllegalStateException("No AI provider available for request: ${selection.reason}")
+        val selection = selectIntelligenceBackend(request.requireLocal)
+        val provider = selection.provider ?: throw IllegalStateException("No AI intelligence provider available: ${selection.tier}")
         return provider.generateResponse(request)
     }
 }
+
