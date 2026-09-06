@@ -180,7 +180,8 @@ class AndroidCapabilityRegistry(private val context: Context) {
         operation: String,
         params: Map<String, Any>,
         confirmed: Boolean = false,
-        correlationId: String? = null
+        correlationId: String? = null,
+        lockScreenActive: Boolean = false
     ): CapabilityResult {
         val cap = capabilities[id] ?: return CapabilityResult(
             success = false,
@@ -237,6 +238,25 @@ class AndroidCapabilityRegistry(private val context: Context) {
                 )
             }
             CapabilityAuthLevel.CONFIRM_REQUIRED -> {
+                // Lock-Screen Policy within SecurityGate: CONFIRM_REQUIRED capabilities cannot be executed while keyguard is locked
+                if (lockScreenActive) {
+                    val audit = CapabilityAuditEvent(
+                        capabilityId = id,
+                        operation = operation,
+                        authResult = CapabilityAuthLevel.DENY,
+                        executionSuccess = false,
+                        verificationSuccess = false,
+                        failureReason = "SecurityGate policy: Execution requires unlocking device keyguard",
+                        correlationId = correlationId
+                    )
+                    synchronized(auditLogs) { auditLogs.add(audit) }
+                    return CapabilityResult(
+                        success = false,
+                        errorMessage = "Sir, executing $operation on ${cap.descriptor.name} requires unlocking your device.",
+                        auditEvent = audit
+                    )
+                }
+
                 if (!confirmed) {
                     val prompt = params["confirm_prompt"] as? String
                         ?: "Confirmation required by SecurityGate to execute $operation on ${cap.descriptor.name}."

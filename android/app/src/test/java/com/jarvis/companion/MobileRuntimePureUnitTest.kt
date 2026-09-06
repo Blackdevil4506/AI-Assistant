@@ -222,5 +222,16 @@ class MobileRuntimePureUnitTest {
         val w1 = com.jarvis.companion.capability.SemanticIntentParser.parseDirective("find that PDF I downloaded last week")
         assertEquals(com.jarvis.companion.capability.UserIntent.WORKSPACE_QUERY, w1.intent)
     }
+
+    @Test
+    fun testDevicePowerModeTaxonomy() {
+        val modes = com.jarvis.companion.health.DevicePowerMode.values()
+        assertEquals(5, modes.size)
+        assertTrue(modes.contains(com.jarvis.companion.health.DevicePowerMode.NORMAL))
+        assertTrue(modes.contains(com.jarvis.companion.health.DevicePowerMode.LOW_POWER))
+        assertTrue(modes.contains(com.jarvis.companion.health.DevicePowerMode.CRITICAL_POWER))
+        assertTrue(modes.contains(com.jarvis.companion.health.DevicePowerMode.CHARGING))
+        assertTrue(modes.contains(com.jarvis.companion.health.DevicePowerMode.THERMAL_LIMITED))
+    }
 }
 

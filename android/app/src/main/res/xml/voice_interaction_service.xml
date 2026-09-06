@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.jarvis.companion.assistant.JarvisVoiceInteractionSessionService"
+    android:recognitionService="com.jarvis.companion.assistant.JarvisRecognitionService"
+    android:settingsActivity="com.jarvis.companion.MainActivity"
+    android:supportsAssist="true"
+    android:supportsLocalInteraction="true" />

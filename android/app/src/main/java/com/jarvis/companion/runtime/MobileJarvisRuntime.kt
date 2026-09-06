@@ -83,8 +83,9 @@ class MobileJarvisRuntime(
         }
     })
 
+    val healthMonitor = com.jarvis.companion.health.DeviceHealthMonitor(context)
     val coreDelegationProvider = com.jarvis.companion.ai.CoreDelegationProvider(client, coreMonitor)
-    val aiRouter = MobileAIRouter(nanoProvider, cloudProvider)
+    val aiRouter = MobileAIRouter(nanoProvider, cloudProvider, healthMonitor)
     val syncCoordinator = MobileSyncCoordinator(client, stateStore)
 
     val conversationalContextManager = com.jarvis.companion.conversation.ConversationalContextManager()

@@ -49,6 +49,14 @@ class VoiceInteractionController(
     }
 
     private val processedUtteranceIds = mutableSetOf<String>()
+    @Volatile
+    private var isLockScreenActive: Boolean = false
+
+    fun setLockScreenContext(isLocked: Boolean) {
+        isLockScreenActive = isLocked
+    }
+
+    fun isLockScreen(): Boolean = isLockScreenActive
 
     init {
         // Wire incoming recognized voice commands
@@ -318,11 +326,18 @@ class VoiceInteractionController(
         val capId = intentRequest.capabilityId ?: return "Action execution failed: missing capability."
         val op = intentRequest.operation ?: return "Action execution failed: missing operation."
 
+        // Lock Screen Security Policy: Sensitive communications (calls and SMS) require device unlock
+        if (isLockScreenActive && (intentRequest.intent == UserIntent.CALL_CONTACT || intentRequest.intent == UserIntent.SEND_SMS)) {
+            Log.w(TAG, "Sensitive action blocked by Lock Screen Keyguard policy: ${intentRequest.intent}")
+            return "Sir, placing calls or transmitting messages requires unlocking your device."
+        }
+
         val res = capabilityRegistry.executeCapability(
             id = capId,
             operation = op,
             params = intentRequest.parameters,
-            confirmed = true
+            confirmed = true,
+            lockScreenActive = isLockScreenActive
         )
 
         return if (res.success) {
