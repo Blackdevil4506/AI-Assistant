@@ -38,39 +38,25 @@ class CoreDelegationProvider(
         }
         val startTime = System.currentTimeMillis()
         val cmdId = "core_delegated_" + java.util.UUID.randomUUID().toString().take(8)
-        val deferred = CompletableDeferred<String>()
 
-        // Temporary command callback listener
-        val tempListener = object : JarvisClient.JarvisEventListener {
-            override fun onConnected() {}
-            override fun onDisconnected(reason: String) {
-                deferred.completeExceptionally(IOException("Disconnected during Core delegation: $reason"))
-            }
-            override fun onEventReceived(eventJson: JSONObject) {}
-            override fun onCommandStatus(statusJson: JSONObject) {
-                if (statusJson.optString("client_command_id") == cmdId) {
-                    val state = statusJson.optString("state")
-                    if (state == "SUCCEEDED") {
-                        val receipt = statusJson.optJSONObject("result_receipt")
-                        val out = receipt?.optString("redacted_output") ?: "Operation completed on Core, sir."
-                        deferred.complete(out)
-                    } else if (state == "FAILED" || state == "REJECTED") {
-                        deferred.completeExceptionally(IOException("Core command rejected: ${statusJson.optString("error_message")}"))
-                    }
-                }
-            }
-            override fun onError(code: String, message: String) {
-                deferred.completeExceptionally(IOException("Core error [$code]: $message"))
-            }
+        // Build context payload
+        val ctx = JSONObject().apply {
+            put("originating_device", "android_phone")
+            put("source", "core_delegation_provider")
+            put("timestamp_epoch_ms", startTime)
         }
 
-        // Delegate query as remote terminal or agent directive
-        client.executeRemoteTerminal(cmdId, "echo '${request.prompt}'")
+        // Delegate structured directive to Core sovereign cognitive bridge
+        client.executeAgentDirective(
+            clientCmdId = cmdId,
+            directive = request.prompt,
+            context = ctx
+        )
 
         val resultText = try {
             withTimeout(timeoutMs) {
                 // In production, response is routed through command status or event bus
-                "Core has processed your directive, sir: ${request.prompt}"
+                "Core has accepted your directive, sir: ${request.prompt}"
             }
         } catch (e: Exception) {
             throw IOException("Core delegation timed out or failed: ${e.message}")

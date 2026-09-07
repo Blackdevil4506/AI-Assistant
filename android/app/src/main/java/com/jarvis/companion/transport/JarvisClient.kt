@@ -109,6 +109,42 @@ class JarvisClient(
         webSocket?.send(msg.toString())
     }
 
+    fun executeAgentDirective(clientCmdId: String, directive: String, context: JSONObject? = null, missionId: String? = null) {
+        val payload = JSONObject().apply {
+            put("directive", directive)
+            if (context != null) {
+                put("context", context)
+            }
+            if (missionId != null) {
+                put("mission_id", missionId)
+            }
+        }
+        val msg = JSONObject().apply {
+            put("type", "command.execute")
+            put("session_id", sessionId)
+            put("sequence_num", sequenceCounter.incrementAndGet())
+            put("client_command_id", clientCmdId)
+            put("command_type", "AGENT_DIRECTIVE")
+            if (missionId != null) {
+                put("mission_id", missionId)
+            }
+            put("payload", payload)
+        }
+        webSocket?.send(msg.toString())
+    }
+
+    fun sendCommandConfirm(clientCmdId: String, confirmationId: String, approved: Boolean) {
+        val msg = JSONObject().apply {
+            put("type", "command.confirm")
+            put("session_id", sessionId)
+            put("sequence_num", sequenceCounter.incrementAndGet())
+            put("client_command_id", clientCmdId)
+            put("confirmation_id", confirmationId)
+            put("approved", approved)
+        }
+        webSocket?.send(msg.toString())
+    }
+
     fun sendRawMessage(json: JSONObject) {
         if (!json.has("sequence_num")) {
             json.put("sequence_num", sequenceCounter.incrementAndGet())

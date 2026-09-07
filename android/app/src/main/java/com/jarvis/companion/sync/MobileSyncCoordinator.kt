@@ -87,4 +87,31 @@ class MobileSyncCoordinator(
     fun handleReconciliationResponse(provisionalId: String, canonicalMissionId: String, accepted: Boolean) {
         stateStore.reconcileMissionWithCore(provisionalId, canonicalMissionId, accepted)
     }
+
+    fun publishConversationTurn(userUtterance: String, jarvisResponse: String, classification: String = "INTERNAL") {
+        val payload = JSONObject().apply {
+            put("user_utterance", userUtterance)
+            put("jarvis_response", jarvisResponse)
+            put("classification", classification)
+            put("timestamp_epoch_ms", System.currentTimeMillis())
+        }
+        val envelope = JSONObject().apply {
+            put("event_id", "evt_turn_" + java.util.UUID.randomUUID().toString().take(8))
+            put("event_version", "1.0")
+            put("event_type", "mobile.conversation.turn")
+            put("source_device", "android_phone")
+            put("destination_device", "core_host")
+            put("timestamp_utc", java.time.Instant.now().toString())
+            put("priority", "NORMAL")
+            put("security_classification", classification)
+            put("durable", true)
+            put("payload", payload)
+        }
+        val msg = JSONObject().apply {
+            put("type", "event.publish")
+            put("session_id", client.sessionId)
+            put("envelope", envelope)
+        }
+        client.sendRawMessage(msg)
+    }
 }

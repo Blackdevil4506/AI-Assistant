@@ -51,12 +51,34 @@ class VoiceInteractionController(
     private val processedUtteranceIds = mutableSetOf<String>()
     @Volatile
     private var isLockScreenActive: Boolean = false
+    @Volatile
+    private var isActiveCallOngoing: Boolean = false
 
     fun setLockScreenContext(isLocked: Boolean) {
         isLockScreenActive = isLocked
     }
 
+    fun setActiveCallContext(isActiveCall: Boolean) {
+        isActiveCallOngoing = isActiveCall
+    }
+
     fun isLockScreen(): Boolean = isLockScreenActive
+    fun isActiveCall(): Boolean = isActiveCallOngoing
+
+    /**
+     * Endpoint-Authoritative Final Privacy Filter:
+     * Real-time lock-screen and telephony state dictates local presentation safety.
+     */
+    fun filterResponseForPresentation(rawResponse: String, classification: String = "INTERNAL"): String {
+        if (isActiveCallOngoing) {
+            Log.i(TAG, "Suppressed spoken response due to active phone call.")
+            return ""
+        }
+        if (isLockScreenActive && (classification == "CONFIDENTIAL" || classification == "RESTRICTED")) {
+            return "Sir, you have received confidential information on your workstation. Please unlock your device to review."
+        }
+        return rawResponse
+    }
 
     init {
         // Wire incoming recognized voice commands
@@ -151,7 +173,24 @@ class VoiceInteractionController(
 
         // 5. Capability Resolution & Location Decider
         val response = resolveAndExecute(validatedIntent, trimmed, utteranceId)
-        sessionManager.speakResponse(response)
+        val presentedResponse = filterResponseForPresentation(response)
+        if (presentedResponse.isNotBlank()) {
+            sessionManager.speakResponse(presentedResponse)
+        }
+
+        // 6. Conversational Continuity: Publish completed turn to Core EventBus
+        if (coreMonitor.isCoreOnline.value && response.isNotBlank()) {
+            try {
+                syncCoordinator.publishConversationTurn(
+                    userUtterance = trimmed,
+                    jarvisResponse = response,
+                    classification = "INTERNAL"
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to publish conversation turn to Core: ${e.message}")
+            }
+        }
+
         return response
     }
 

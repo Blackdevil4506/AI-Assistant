@@ -56,7 +56,8 @@ class RemoteGatewayService(ServiceModule):
         terminal: SupervisedRemoteTerminal,
         bus: Any,
         pairing_manager: Optional[PairingCeremonyManager] = None,
-        mission_store: Optional[Any] = None
+        mission_store: Optional[Any] = None,
+        agent_bridge: Optional[Any] = None
     ) -> None:
         self.transport = transport
         self.registry = registry
@@ -67,6 +68,9 @@ class RemoteGatewayService(ServiceModule):
         self.bus = bus
         self.pairing_manager = pairing_manager or PairingCeremonyManager(registry)
         self.mission_store = mission_store
+        self.agent_bridge = agent_bridge
+        if self.agent_bridge and hasattr(self.agent_bridge, "set_gateway"):
+            self.agent_bridge.set_gateway(self)
 
         self._active_peer_sessions: Dict[str, str] = {} # peer_id -> session_id
         self._session_peers: Dict[str, str] = {}        # session_id -> peer_id
@@ -189,6 +193,13 @@ class RemoteGatewayService(ServiceModule):
         if session.peer_id != peer_id:
             await self._send_error(peer_id, "PEER_MISMATCH", "Session bound to different peer connection.")
             return
+
+        # Verify device is not revoked
+        if self.registry:
+            dev = self.registry.get_device(session.device_id)
+            if not dev or dev.status.value != "ACTIVE":
+                await self._send_error(peer_id, "UNAUTHORIZED_DEVICE", "Device is revoked or not active.", correlation_id=raw_msg.get("correlation_id"))
+                return
 
         # Verify Monotonic Sequence to reject replays (event.publish enforces strict contiguous sequence checking)
         seq_num = raw_msg.get("sequence_num")
@@ -436,8 +447,26 @@ class RemoteGatewayService(ServiceModule):
         client_command_id = msg["client_command_id"]
         command_type = msg.get("command_type", "REMOTE_TERMINAL")
         correlation_id = msg.get("correlation_id", f"corr_{client_command_id}")
-        payload = msg.get("payload", {})
-        payload_str = json.dumps(payload, sort_keys=True)
+
+        # Verify device spoofing prevention: command message must not claim a different device_id
+        msg_device = msg.get("device_id")
+        if msg_device and msg_device != session.device_id:
+            await self._send_error(peer_id, "SOURCE_SPOOFING_DETECTED", "Command device_id does not match authenticated session.", correlation_id)
+            return
+
+        payload = msg.get("payload")
+        if payload is None or not isinstance(payload, dict):
+            await self._send_error(peer_id, "INVALID_PAYLOAD", "Command payload must be a dictionary.", correlation_id)
+            return
+
+        try:
+            payload_str = json.dumps(payload, sort_keys=True)
+            if len(payload_str.encode("utf-8")) > 65536:
+                await self._send_error(peer_id, "PAYLOAD_TOO_LARGE", "Command payload exceeds 64KB limit.", correlation_id)
+                return
+        except Exception:
+            await self._send_error(peer_id, "INVALID_PAYLOAD", "Payload is not serializable.", correlation_id)
+            return
 
         # 1. Register with Idempotency Tracker
         try:
@@ -533,6 +562,62 @@ class RemoteGatewayService(ServiceModule):
                 result_receipt=receipt
             )
             await self._send_command_status(peer_id, rec)
+        elif command_type == "AGENT_DIRECTIVE":
+            if not self.agent_bridge:
+                rec = self.command_tracker.transition_state(
+                    client_command_id, CommandState.REJECTED, error_message="Core Agent Bridge is not configured on this host."
+                )
+                await self._send_command_status(peer_id, rec)
+                return
+
+            from core.remote_agent_bridge import validate_agent_directive_payload
+            clean_payload, val_err = validate_agent_directive_payload(payload)
+            if val_err:
+                rec = self.command_tracker.transition_state(
+                    client_command_id, CommandState.REJECTED, error_message=val_err
+                )
+                await self._send_command_status(peer_id, rec)
+                return
+
+            eff_payload = dict(clean_payload or payload)
+            if msg.get("mission_id") and not eff_payload.get("mission_id"):
+                eff_payload["mission_id"] = msg.get("mission_id")
+
+            success, receipt, err_msg = await self.agent_bridge.execute_directive(
+                client_command_id=client_command_id,
+                device_id=session.device_id,
+                correlation_id=correlation_id,
+                payload=eff_payload,
+            )
+
+            # Check if execution triggered a tool confirmation gate
+            rec = self.command_tracker.get_command(client_command_id)
+            if rec and rec.state == CommandState.CONFIRMATION_REQUIRED:
+                conf_id = rec.confirmation_id or f"conf_{client_command_id[:12]}"
+                await self.emit_durable_event(
+                    event_type="confirmation.required",
+                    destination_device=session.device_id,
+                    payload={
+                        "confirmation_id": conf_id,
+                        "client_command_id": client_command_id,
+                        "action_summary": clean_payload.get("directive", "") if clean_payload else "",
+                        "risk_score": 0.8,
+                        "reasons": ["Agent tool requires sovereign user approval."],
+                    },
+                    priority=EventPriority.HIGH,
+                    correlation_id=correlation_id,
+                )
+                await self._send_command_status(peer_id, rec)
+                return
+
+            new_state = CommandState.SUCCEEDED if success else CommandState.FAILED
+            rec = self.command_tracker.transition_state(
+                client_command_id=client_command_id,
+                new_state=new_state,
+                result_receipt=receipt,
+                error_message=err_msg
+            )
+            await self._send_command_status(peer_id, rec)
         else:
             # Unsupported command type for Phase 9 remote terminal
             rec = self.command_tracker.transition_state(
@@ -550,17 +635,43 @@ class RemoteGatewayService(ServiceModule):
             await self._send_error(peer_id, "INVALID_STATE", "Command not awaiting confirmation.")
             return
 
+        # Verification: confirmation must originate from the authorized device that registered or is targeted
+        if record.device_id != session.device_id:
+            await self._send_error(peer_id, "UNAUTHORIZED_DEVICE", "Confirmation rejected: originating device mismatch.")
+            return
+
+        if self.registry:
+            dev = self.registry.get_device(session.device_id)
+            if not dev or dev.status.value != "ACTIVE":
+                await self._send_error(peer_id, "UNAUTHORIZED_DEVICE", "Device is revoked or not active.")
+                return
+
         if record.confirmation_id != confirmation_id:
             await self._send_error(peer_id, "CONFIRMATION_MISMATCH", "Invalid confirmation ID.")
             return
 
         if not approved:
             rec = self.command_tracker.transition_state(client_command_id, CommandState.CANCELLED, error_message="User denied confirmation.")
+            if record.command_type == "AGENT_DIRECTIVE" and self.agent_bridge:
+                await self.agent_bridge.resolve_remote_confirmation(client_command_id, confirmation_id, approved=False)
             await self._send_command_status(peer_id, rec)
             return
 
         # Transition to CONFIRMED and execute
         self.command_tracker.transition_state(client_command_id, CommandState.CONFIRMED)
+
+        # If AGENT_DIRECTIVE, resolve via agent_bridge and resume
+        if record.command_type == "AGENT_DIRECTIVE":
+            if self.agent_bridge:
+                await self.agent_bridge.resolve_remote_confirmation(client_command_id, confirmation_id, approved=True)
+            rec = self.command_tracker.transition_state(
+                client_command_id,
+                CommandState.SUCCEEDED,
+                result_receipt={"status": "RESUMED_AND_EXECUTED", "confirmation_id": confirmation_id}
+            )
+            await self._send_command_status(peer_id, rec)
+            return
+
         # Extract command from record payload_json or confirm message
         raw_cmd = msg.get("command_str")
         working_dir = msg.get("working_dir")
