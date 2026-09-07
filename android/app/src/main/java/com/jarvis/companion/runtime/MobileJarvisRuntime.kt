@@ -53,6 +53,7 @@ class MobileJarvisRuntime(
             coreMonitor.onConnectedAndAuthenticated()
             _currentMode.value = OperatingMode.CORE_CONNECTED
             syncCoordinator.performInitialSync()
+            syncCoordinator.syncPendingEvents()
             syncCoordinator.syncPendingMissions()
         }
 
@@ -112,6 +113,21 @@ class MobileJarvisRuntime(
         syncCoordinator = syncCoordinator
     )
 
+    val contextAggregator = com.jarvis.companion.context.MobileContextAggregator(context, healthMonitor)
+    val proactivityEvaluator = com.jarvis.companion.proactivity.MobileProactivityEvaluator()
+    val proactivityCoordinator = com.jarvis.companion.proactivity.MobileProactivityCoordinator(
+        context = context,
+        scope = scope,
+        contextAggregator = contextAggregator,
+        evaluator = proactivityEvaluator,
+        stateStore = stateStore,
+        voiceController = voiceController
+    )
+
+    init {
+        com.jarvis.companion.service.JarvisMediaNotificationListenerService.proactivityCoordinator = proactivityCoordinator
+    }
+
     override suspend fun start() {
         _currentMode.value = OperatingMode.CORE_CONNECTING
         client.connect()
@@ -119,6 +135,7 @@ class MobileJarvisRuntime(
     }
 
     override suspend fun stop() {
+        com.jarvis.companion.service.JarvisMediaNotificationListenerService.proactivityCoordinator = null
         voiceController.stop()
         client.disconnect()
         scope.cancel()

@@ -64,8 +64,24 @@ class MobileSyncCoordinator(
         }
     }
 
+    fun syncPendingEvents() {
+        val pendingEvents = stateStore.getUnacknowledgedEvents()
+        if (pendingEvents.isEmpty()) return
+
+        for (event in pendingEvents) {
+            val msg = JSONObject().apply {
+                put("type", "event.publish")
+                put("session_id", client.sessionId)
+                put("sequence_num", event.sequenceNum)
+                put("envelope", event.toJson())
+            }
+            client.sendRawMessage(msg)
+        }
+    }
+
     fun handleSyncAck(ackSeq: Int) {
         stateStore.updateSession(client.sessionId, ackSeq)
+        stateStore.pruneAcknowledgedEvents(ackSeq)
     }
 
     fun handleReconciliationResponse(provisionalId: String, canonicalMissionId: String, accepted: Boolean) {

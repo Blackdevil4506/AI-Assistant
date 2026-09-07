@@ -71,17 +71,23 @@ class MobileStateStore(private val storageDir: java.io.File) {
 
     private val stateFile = java.io.File(storageDir, "mobile_jarvis_state.json")
     private val missionsFile = java.io.File(storageDir, "mobile_missions.json")
+    private val outboxFile = java.io.File(storageDir, "mobile_event_outbox.json")
 
     private val missionsMap = mutableMapOf<String, MobileMission>()
+    private val outboxList = mutableListOf<com.jarvis.companion.event.MobileEventEnvelope>()
+
     var lastCoreSyncSequence: Int = 0
         private set
     var activeSessionId: String? = null
+        private set
+    var nextOutboxSequence: Int = 1
         private set
 
     init {
         storageDir.mkdirs()
         loadState()
         loadMissions()
+        loadOutbox()
     }
 
     @Synchronized
@@ -160,6 +166,71 @@ class MobileStateStore(private val storageDir: java.io.File) {
     }
 
     @Synchronized
+    private fun loadOutbox() {
+        if (!outboxFile.exists()) return
+        try {
+            val raw = outboxFile.readText()
+            val array = JSONArray(raw)
+            outboxList.clear()
+            var maxSeq = 0
+            for (i in 0 until array.length()) {
+                val envelope = com.jarvis.companion.event.MobileEventEnvelope.fromJson(array.getJSONObject(i))
+                outboxList.add(envelope)
+                if (envelope.sequenceNum > maxSeq) {
+                    maxSeq = envelope.sequenceNum
+                }
+            }
+            nextOutboxSequence = maxSeq + 1
+        } catch (e: Exception) {
+            // Quarantine corrupted journal and audit recovery rather than silently discarding
+            val quarantineFile = java.io.File(storageDir, "mobile_event_outbox.corrupt." + System.currentTimeMillis())
+            try {
+                outboxFile.renameTo(quarantineFile)
+                val auditFile = java.io.File(storageDir, "outbox_recovery_audit.log")
+                val auditEntry = "[${System.currentTimeMillis()}] WARNING: Corrupted outbox journal detected (${e.message}). Quarantined to ${quarantineFile.name}.\n"
+                auditFile.appendText(auditEntry)
+            } catch (_: Exception) {
+            }
+            outboxList.clear()
+            nextOutboxSequence = 1
+        }
+    }
+
+    @Synchronized
+    fun enqueueOutboxEvent(event: com.jarvis.companion.event.MobileEventEnvelope): com.jarvis.companion.event.MobileEventEnvelope {
+        val assignedEvent = event.copy(sequenceNum = nextOutboxSequence++)
+        outboxList.add(assignedEvent)
+
+        // Enforce bounded storage (max 1000 events)
+        if (outboxList.size > 1000) {
+            outboxList.removeAt(0)
+        }
+
+        persistOutbox()
+        return assignedEvent
+    }
+
+    @Synchronized
+    fun getUnacknowledgedEvents(sinceSequence: Int = lastCoreSyncSequence): List<com.jarvis.companion.event.MobileEventEnvelope> {
+        return outboxList.filter { it.sequenceNum > sinceSequence }
+    }
+
+    @Synchronized
+    fun pruneAcknowledgedEvents(ackSeq: Int) {
+        outboxList.removeAll { it.sequenceNum <= ackSeq }
+        persistOutbox()
+    }
+
+    @Synchronized
+    private fun persistOutbox() {
+        val array = JSONArray()
+        outboxList.forEach { array.put(it.toJson()) }
+        val temp = java.io.File(storageDir, "mobile_event_outbox.json.tmp")
+        temp.writeText(array.toString())
+        temp.renameTo(outboxFile)
+    }
+
+    @Synchronized
     private fun persistMissions() {
         val array = JSONArray()
         missionsMap.values.forEach { array.put(it.toJson()) }
@@ -168,3 +239,4 @@ class MobileStateStore(private val storageDir: java.io.File) {
         temp.renameTo(missionsFile)
     }
 }
+

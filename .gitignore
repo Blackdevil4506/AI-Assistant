@@ -62,3 +62,11 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+
+# Android / Gradle artifacts
+.gradle/
+**/build/
+*.apk
+*.aab
+
+

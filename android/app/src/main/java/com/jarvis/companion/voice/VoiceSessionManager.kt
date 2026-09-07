@@ -105,9 +105,28 @@ class VoiceSessionManager(
      * Activates barge-in listening if speech interruption occurs.
      */
     fun speakResponse(text: String, onCompleted: (() -> Unit)? = null) {
+        speak(text, onCompleted)
+    }
+
+    /**
+     * Generic speak invocation supporting proactive announcements and responses.
+     * Guarantees that any in-flight utterance is cleanly terminated before new speech starts.
+     */
+    @Synchronized
+    fun speak(text: String, onCompleted: (() -> Unit)? = null) {
+        // Prevent overlapping speech: cleanly abort active utterance
+        if (_sessionState.value == VoiceSessionState.SPEAKING) {
+            outputProvider.stop()
+            abandonAudioFocus()
+        }
+
         val uid = "tts_" + UUID.randomUUID().toString().take(8)
         _sessionState.value = VoiceSessionState.SPEAKING
-        requestAudioFocus()
+        if (!requestAudioFocus()) {
+            Log.w(TAG, "Audio focus denied; cancelling speech")
+            _sessionState.value = VoiceSessionState.IDLE
+            return
+        }
 
         outputProvider.speak(text, uid) { event ->
             when (event) {
@@ -124,6 +143,7 @@ class VoiceSessionManager(
                 is VoiceOutputEvent.SpeakingInterrupted -> {
                     Log.i(TAG, "TTS output interrupted (barge-in confirmed)")
                     abandonAudioFocus()
+                    _sessionState.value = VoiceSessionState.IDLE
                 }
                 is VoiceOutputEvent.OutputError -> {
                     Log.w(TAG, "TTS output error: ${event.message}")

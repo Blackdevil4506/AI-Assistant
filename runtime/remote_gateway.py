@@ -190,9 +190,9 @@ class RemoteGatewayService(ServiceModule):
             await self._send_error(peer_id, "PEER_MISMATCH", "Session bound to different peer connection.")
             return
 
-        # Verify Monotonic Sequence to reject replays
+        # Verify Monotonic Sequence to reject replays (event.publish enforces strict contiguous sequence checking)
         seq_num = raw_msg.get("sequence_num")
-        if seq_num is not None:
+        if seq_num is not None and msg_type != "event.publish":
             if not session.validate_and_increment_sequence(int(seq_num)):
                 await self._send_error(peer_id, "REPLAY_DETECTED", "Monotonic sequence violation.", correlation_id=raw_msg.get("correlation_id"))
                 return
@@ -206,6 +206,8 @@ class RemoteGatewayService(ServiceModule):
             await self._handle_command_execute(peer_id, session, raw_msg)
         elif msg_type == "command.confirm":
             await self._handle_command_confirm(peer_id, session, raw_msg)
+        elif msg_type == "event.publish":
+            await self._handle_event_publish(peer_id, session, raw_msg)
         elif msg_type == "ping":
             await self.transport.send(peer_id, json.dumps({"type": "pong", "timestamp": time.time()}).encode("utf-8"))
         else:
@@ -319,6 +321,112 @@ class RemoteGatewayService(ServiceModule):
         """Client acknowledges receipt of events up to ack_seq."""
         ack_seq = int(msg.get("ack_seq", 0))
         self.outbox.acknowledge(session.device_id, ack_seq)
+
+    async def _handle_event_publish(self, peer_id: str, session: RemoteSession, msg: dict) -> None:
+        """
+        Receives an inbound event envelope published by a trusted client device.
+        Validates the event schema, verifies authorization & active device status,
+        checks payload constraints, publishes to Core EventBus, and returns a sync.ack.
+        """
+        correlation_id = msg.get("correlation_id")
+
+        # 1. Authorize: Verify device is currently registered and ACTIVE (not revoked)
+        if self.registry:
+            device = self.registry.get_device(session.device_id)
+            if not device or device.status.value != "ACTIVE":
+                await self._send_error(peer_id, "UNAUTHORIZED_DEVICE", "Device is revoked or not active.", correlation_id)
+                return
+
+        raw_envelope = msg.get("envelope")
+        if not raw_envelope or not isinstance(raw_envelope, dict):
+            await self._send_error(peer_id, "MALFORMED_ENVELOPE", "Envelope must be a non-empty dictionary.", correlation_id)
+            return
+
+        # 2. Spoofing Prevention: Envelope source_device must match authenticated session
+        env_source = raw_envelope.get("source_device")
+        if env_source and env_source != session.device_id:
+            await self._send_error(peer_id, "SOURCE_SPOOFING_DETECTED", "Envelope source_device does not match authenticated session.", correlation_id)
+            return
+
+        # 3. Schema & Type Validation
+        event_type = raw_envelope.get("event_type")
+        if not event_type or not isinstance(event_type, str) or not event_type.strip():
+            await self._send_error(peer_id, "INVALID_EVENT_TYPE", "Missing or invalid event_type.", correlation_id)
+            return
+
+        # Namespace constraint: Remote mobile clients can only publish to "mobile.*" namespaces
+        if not event_type.startswith("mobile.") and not event_type.startswith("device."):
+            await self._send_error(peer_id, "FORBIDDEN_EVENT_NAMESPACE", f"Cannot publish to unauthorized namespace: {event_type}", correlation_id)
+            return
+
+        # Security classification check
+        sec_class = raw_envelope.get("security_classification")
+        valid_classifications = {"PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"}
+        if sec_class and sec_class not in valid_classifications:
+            await self._send_error(peer_id, "INVALID_CLASSIFICATION", f"Unknown security classification: {sec_class}", correlation_id)
+            return
+
+        # Priority check
+        priority = raw_envelope.get("priority")
+        valid_priorities = {"LOW", "NORMAL", "HIGH", "IMPORTANT", "CRITICAL"}
+        if priority and priority not in valid_priorities:
+            await self._send_error(peer_id, "INVALID_PRIORITY", f"Unknown event priority: {priority}", correlation_id)
+            return
+
+        # 4. Payload Size Limit (Max 64KB per event payload)
+        payload = raw_envelope.get("payload", {})
+        if not isinstance(payload, dict):
+            await self._send_error(peer_id, "INVALID_PAYLOAD", "Payload must be a dictionary.", correlation_id)
+            return
+
+        try:
+            payload_str = json.dumps(payload)
+            if len(payload_str.encode("utf-8")) > 65536:
+                await self._send_error(peer_id, "PAYLOAD_TOO_LARGE", "Event payload exceeds 64KB limit.", correlation_id)
+                return
+        except Exception:
+            await self._send_error(peer_id, "INVALID_PAYLOAD", "Payload is not serializable.", correlation_id)
+            return
+
+        # 5. Sequence Validation: Enforce strict contiguous sequence progression (seq_num == last_seen + 1)
+        # Rejects gaps to prevent accepting an advanced sequence while the missing sequence is later rejected as stale.
+        seq_num = raw_envelope.get("sequence_num")
+        if seq_num is None:
+            seq_num = msg.get("sequence_num")
+
+        if seq_num is not None:
+            seq_num = int(seq_num)
+            current_highest = getattr(session, "highest_seen_sequence", getattr(session, "last_sequence_num", 0))
+            expected_seq = current_highest + 1
+            if seq_num < expected_seq:
+                await self._send_error(peer_id, "REPLAY_DETECTED", f"Stale or duplicate sequence {seq_num}, expected {expected_seq}.", correlation_id)
+                return
+            elif seq_num > expected_seq:
+                await self._send_error(peer_id, "SEQUENCE_GAP_DETECTED", f"Sequence gap detected: received {seq_num}, expected contiguous sequence {expected_seq}.", correlation_id)
+                return
+            # Exact contiguous match: advance session sequence
+            session.validate_and_increment_sequence(seq_num)
+
+        seq_num = int(msg.get("sequence_num", raw_envelope.get("sequence_num", 0)))
+
+        # 6. Emit to local Core EventBus if available
+        if self.bus:
+            await self.bus.emit(
+                event_type,
+                source_device=session.device_id,
+                event_id=raw_envelope.get("event_id"),
+                priority=priority or "NORMAL",
+                security_classification=sec_class or "INTERNAL",
+                **payload
+            )
+
+        # 7. Return sync.ack to acknowledge contiguous event sequence
+        ack_msg = {
+            "type": "sync.ack",
+            "ack_seq": seq_num,
+            "device_id": session.device_id
+        }
+        await self.transport.send(peer_id, json.dumps(ack_msg).encode("utf-8"))
 
     async def _handle_command_execute(self, peer_id: str, session: RemoteSession, msg: dict) -> None:
         """

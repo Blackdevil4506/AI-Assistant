@@ -29,6 +29,9 @@ class JarvisMediaNotificationListenerService : NotificationListenerService() {
         var isConnected: Boolean = false
             private set
 
+        @Volatile
+        var proactivityCoordinator: com.jarvis.companion.proactivity.MobileProactivityCoordinator? = null
+
         fun getComponentName(context: Context): ComponentName {
             return ComponentName(context, JarvisMediaNotificationListenerService::class.java)
         }
@@ -56,10 +59,30 @@ class JarvisMediaNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        // Observational only; no capability bypass
+        if (sbn == null) return
+
+        try {
+            val extras = sbn.notification.extras ?: return
+            val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString() ?: ""
+            val text = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString() ?: ""
+            val isOngoing = (sbn.notification.flags and android.app.Notification.FLAG_ONGOING_EVENT) != 0
+
+            proactivityCoordinator?.onNotificationReceived(
+                notificationKey = sbn.key ?: "${sbn.packageName}_${sbn.id}",
+                packageName = sbn.packageName ?: "unknown",
+                title = title,
+                text = text,
+                category = sbn.notification.category,
+                isOngoing = isOngoing
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Error processing notification: ${e.message}")
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        // Observational only; no capability bypass
+        if (sbn == null) return
+        val key = sbn.key ?: "${sbn.packageName}_${sbn.id}"
+        proactivityCoordinator?.onNotificationRemoved(key)
     }
 }

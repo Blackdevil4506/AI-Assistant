@@ -350,4 +350,17 @@ class VoiceInteractionController(
             "Action execution failed: ${res.errorMessage}"
         }
     }
+
+    /**
+     * Speaks a proactive announcement respecting lock screen privacy and barge-in.
+     */
+    fun handleProactiveIntervention(text: String, sensitivity: com.jarvis.companion.event.EventSensitivity) {
+        val announcement = if (isLockScreenActive && (sensitivity == com.jarvis.companion.event.EventSensitivity.CONFIDENTIAL || sensitivity == com.jarvis.companion.event.EventSensitivity.RESTRICTED)) {
+            "Urgent alert, sir. Please unlock your device to view details."
+        } else {
+            text
+        }
+
+        sessionManager.speak(announcement)
+    }
 }
