@@ -718,6 +718,15 @@ def _resolve_system(text: str, ents: Dict) -> tuple[Optional[str], Dict]:
         return "inspect_audio_endpoints", {}
     if any(w in text for w in ("battery", "power status", "charging", "ac power")):
         return "get_system_power_status", {}
+    if any(w in text for w in ("morning briefing", "daily briefing", "evening summary", "status report", "give me a briefing", "briefing")):
+        b_type = "MORNING" if "morning" in text else ("EVENING" if "evening" in text else "QUICK")
+        return "get_daily_briefing", {"briefing_type": b_type}
+    if any(w in text for w in ("proactivity status", "briefing status")):
+        return "get_proactivity_status", {}
+    if any(w in text for w in ("presentation mode", "gaming mode", "quiet mode", "set activity context")):
+        mode = "PRESENTATION" if "presentation" in text else ("GAMING" if "gaming" in text else "NORMAL")
+        quiet = True if "quiet" in text else None
+        return "set_activity_context", {"context": mode, "quiet_mode": quiet}
     if any(w in text for w in ("restart", "reboot")):
         return "run_command", {"command": "shutdown /r /t 0"}
     return None, {}

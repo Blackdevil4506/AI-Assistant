@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from jarvis.runtime.lifecycle     import HealthReport, ServiceModule, ServicePhase
 from jarvis.runtime.service_manager import ServiceManager
@@ -356,14 +356,31 @@ class JARVISLauncher:
         proactivity = ProactivityEngine(bus, voice_pipeline=self._pipeline)
         self._sm.register(proactivity)
 
-        security_copilot = SecurityCoPilot(bus)
-        self._sm.register(security_copilot)
-
         scheduler = PersistentScheduler(bus)
         self._sm.register(scheduler)
+
+        from jarvis.runtime.daily_rhythm import DailyRhythmManager
+        daily_rhythm = DailyRhythmManager(bus, proactivity_engine=proactivity)
+        proactivity.attach_daily_rhythm(daily_rhythm)
+        self._sm.register(daily_rhythm)
 
         for extra in self._extras:
             self._sm.register(extra)
             logger.info(f"Extra service registered: {extra.name}")
 
+        # Update global service registry
+        for s_name, s_mod in self._sm.services.items():
+            register_service(s_name, s_mod)
+
         logger.info(f"Build complete — {len(self._sm.services)} services registered.")
+
+
+# ── Global Service Accessor ───────────────────────────────────────────────────
+
+_GLOBAL_SERVICES: dict[str, Any] = {}
+
+def register_service(name: str, instance: Any) -> None:
+    _GLOBAL_SERVICES[name] = instance
+
+def get_service(name: str) -> Optional[Any]:
+    return _GLOBAL_SERVICES.get(name)

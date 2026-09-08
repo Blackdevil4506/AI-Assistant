@@ -8,3 +8,4 @@ from jarvis.agent.tools import web
 from jarvis.agent.tools import memory
 from jarvis.agent.tools import browser
 from jarvis.agent.tools import communication
+from jarvis.agent.tools import proactivity

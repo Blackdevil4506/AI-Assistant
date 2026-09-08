@@ -84,18 +84,17 @@ class TaskQueue:
     """
     Priority-ordered task queue for ExecutionPlans.
 
+    ARCHITECTURAL INVARIANT (Phase 10.2.12):
+    TaskQueue is strictly an in-memory, transient queue for active/in-flight execution plans.
+    It is SUBORDINATE to:
+        PersistentScheduler (authority on trigger times / CRON / schedules)
+        MissionStore        (canonical disk persistence authority for missions)
+    TaskQueue must NOT be used as a persistent scheduling authority.
+    Any deferred work must originate from or converge upon PersistentScheduler & MissionStore.
+
     Priority ordering:
         CRITICAL(1) > HIGH(2) > NORMAL(3) > LOW(4) > BACKGROUND(5)
         FIFO within the same priority level.
-
-    Deferred tasks (plan.scheduled_at in the future) are held in a
-    separate min-heap keyed by scheduled time and promoted into the
-    main queue by a background coroutine when their time arrives —
-    this is the scheduling-backend compatibility hook.
-
-    Parent/child dependency:
-        A plan with parent_plan_id is not eligible for dequeue until
-        the parent plan reaches COMPLETED.
     """
 
     def __init__(
