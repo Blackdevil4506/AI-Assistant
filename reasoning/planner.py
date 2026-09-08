@@ -327,8 +327,16 @@ class TaskPlanner:
         # ── Phase 10.2.9: Subordinate Compound Desktop Planner ──
         from jarvis.reasoning.compound_planner import CompoundDesktopPlanner
         compound_helper = CompoundDesktopPlanner()
+
+        # ── Phase 10.2.10: Subordinate Browser Planner ──
+        from jarvis.reasoning.browser_planner import BrowserPlanner
+        browser_helper = BrowserPlanner()
+
         if compound_helper.is_compound_desktop_intent(intent):
             steps = compound_helper.synthesize_compound_mission(intent, context)
+            strategy = PlanStrategy.TOOL_CHAIN
+        elif browser_helper.is_browser_intent(intent):
+            steps = browser_helper.synthesize_browser_mission(intent, context)
             strategy = PlanStrategy.TOOL_CHAIN
         elif strategy == PlanStrategy.CONVERSATION:
             steps = self._build_conversation(intent, retries)

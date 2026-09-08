@@ -109,20 +109,33 @@ class MissionStep:
             "list_windows", "get_focused_window", "get_monitor_info",
             "inspect_window_controls", "find_ui_target", "get_screen_context",
             "get_connected_devices", "inspect_audio_endpoints", "get_system_power_status",
+            "browser_detect", "browser_inspect", "browser_extract",
         }
         if self.tool_name in read_only_tools:
             return StepExecutionClass.READ_ONLY
 
         # Graceful close_window with verified HWND is state-bounded and idempotent
-        if self.tool_name == "close_window":
+        if self.tool_name in ("close_window", "browser_close", "browser_scroll"):
             return StepExecutionClass.IDEMPOTENT
 
-        # Active GUI actions: effect-aware classification
+        # Browser Navigation: safe retry for standard HTTP/HTTPS navigation
+        if self.tool_name == "browser_navigate":
+            return StepExecutionClass.SAFE_RETRY
+
+        # Browser Download: Effect-aware based on file extension
+        if self.tool_name == "browser_download":
+            fname = str(self.tool_args.get("filename", "")).lower()
+            if any(fname.endswith(ext) for ext in (".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".jar")):
+                return StepExecutionClass.CONSEQUENT
+            return StepExecutionClass.SAFE_RETRY
+
+        # Active GUI actions & Browser DOM interactions: effect-aware classification
         # We do NOT classify solely by physical mechanism.
         # A click is not inherently CONSEQUENT; a SetValue is not inherently IDEMPOTENT.
-        if self.tool_name in ("click_ui_target", "set_ui_target_value", "type_text", "send_hotkey", "mouse_move"):
+        if self.tool_name in ("click_ui_target", "set_ui_target_value", "type_text", "send_hotkey", "mouse_move",
+                              "browser_click", "browser_type", "browser_select"):
             target_q = str(self.tool_args.get("target_query", "")).lower()
-            text_val = str(self.tool_args.get("text", "")).lower()
+            text_val = str(self.tool_args.get("text", "") or self.tool_args.get("value", "")).lower()
 
             # Effect-aware semantic classification
             # Do NOT classify actions solely by physical mechanism.
