@@ -722,3 +722,276 @@ async def get_screen_context(include_image: bool = False) -> ToolResult:
         images=images,
         metadata=ctx.to_dict(),
     )
+
+
+# ── Active Windows Interaction & Control Tools (Phase 10.2.8) ────────────────
+
+@tool(
+    name        = "click_ui_target",
+    description = (
+        "Click a semantic UI target or window control. "
+        "Prefers UIA InvokePattern/TogglePattern. Falls back to physical SendInput if required. "
+        "Strictly verifies target freshness and validates before/after evidence."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "target_query": {
+                "type": "string",
+                "description": "Semantic query describing the element (e.g. 'Save', 'OK', 'Bluetooth toggle').",
+            },
+            "app_name": {
+                "type": "string",
+                "description": "Optional application or window title containing the element.",
+            },
+            "button": {
+                "type": "string",
+                "description": "Mouse button: 'left', 'right', or 'double'. Default 'left'.",
+            },
+            "expected_window_appeared": {
+                "type": "string",
+                "description": "Optional window title expected to appear as evidence of click (e.g. 'Save As').",
+            },
+        },
+        "required": ["target_query"],
+    },
+    category    = "action",
+    requires_confirmation = False,
+)
+async def click_ui_target(
+    target_query: str,
+    app_name: Optional[str] = None,
+    button: str = "left",
+    expected_window_appeared: Optional[str] = None,
+) -> ToolResult:
+    from jarvis.agent.action.action_dispatcher import (
+        ActionDispatcher,
+        UIActionDescriptor,
+        UIActionType,
+    )
+    from jarvis.agent.action.verification_engine import VerificationPredicate
+
+    act_type = UIActionType.UIA_INVOKE
+    if button.lower() == "double":
+        act_type = UIActionType.DOUBLE_CLICK_TARGET
+    elif button.lower() == "right":
+        act_type = UIActionType.RIGHT_CLICK_TARGET
+
+    pred = VerificationPredicate.TRANSITION_WINDOW_APPEARED if expected_window_appeared else None
+
+    descriptor = UIActionDescriptor(
+        action_type=act_type,
+        target_query=target_query,
+        app_name_or_title=app_name,
+        verification_predicate=pred,
+        expected_window_title=expected_window_appeared,
+    )
+
+    dispatcher = ActionDispatcher()
+    loop = asyncio.get_running_loop()
+    res = await loop.run_in_executor(None, dispatcher.execute_action, descriptor)
+
+    status = ToolStatus.SUCCESS if res.success else ToolStatus.FAILURE
+    return ToolResult(
+        status=status,
+        data=f"Click target '{target_query}': {res.evidence if res.success else res.error}",
+        error=res.error,
+        metadata={"action_id": res.action_id, "is_no_op": res.is_no_op},
+    )
+
+
+@tool(
+    name        = "set_ui_target_value",
+    description = (
+        "Sets text value of a UI input element using semantic UIA ValuePattern. "
+        "Non-invasive and background-capable. Does not generate physical key events."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "target_query": {
+                "type": "string",
+                "description": "Semantic query describing the text box/input field.",
+            },
+            "text": {
+                "type": "string",
+                "description": "Text to set in the input control.",
+            },
+            "app_name": {
+                "type": "string",
+                "description": "Optional application or window title containing the element.",
+            },
+        },
+        "required": ["target_query", "text"],
+    },
+    category    = "action",
+    requires_confirmation = False,
+)
+async def set_ui_target_value(
+    target_query: str,
+    text: str,
+    app_name: Optional[str] = None,
+) -> ToolResult:
+    from jarvis.agent.action.action_dispatcher import (
+        ActionDispatcher,
+        UIActionDescriptor,
+        UIActionType,
+    )
+    from jarvis.agent.action.verification_engine import VerificationPredicate
+
+    descriptor = UIActionDescriptor(
+        action_type=UIActionType.UIA_SET_VALUE,
+        target_query=target_query,
+        app_name_or_title=app_name,
+        parameters={"text": text},
+        verification_predicate=VerificationPredicate.TRANSITION_VALUE_CHANGED,
+        expected_value=text,
+    )
+
+    dispatcher = ActionDispatcher()
+    loop = asyncio.get_running_loop()
+    res = await loop.run_in_executor(None, dispatcher.execute_action, descriptor)
+
+    status = ToolStatus.SUCCESS if res.success else ToolStatus.FAILURE
+    return ToolResult(
+        status=status,
+        data=f"Set value on '{target_query}': {res.evidence if res.success else res.error}",
+        error=res.error,
+        metadata={"action_id": res.action_id, "is_no_op": res.is_no_op},
+    )
+
+
+@tool(
+    name        = "type_text",
+    description = (
+        "Types Unicode text into the active focused window using synthetic keystrokes (SendInput). "
+        "Strictly verifies foreground focus before typing. Tracks input ownership."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "text": {
+                "type": "string",
+                "description": "Text to type sequentially into the focused window.",
+            },
+            "target_app": {
+                "type": "string",
+                "description": "Optional application title to verify foreground before typing.",
+            },
+        },
+        "required": ["text"],
+    },
+    category    = "action",
+    requires_confirmation = False,
+)
+async def type_text(
+    text: str,
+    target_app: Optional[str] = None,
+) -> ToolResult:
+    from jarvis.agent.action.action_dispatcher import (
+        ActionDispatcher,
+        UIActionDescriptor,
+        UIActionType,
+    )
+
+    descriptor = UIActionDescriptor(
+        action_type=UIActionType.TYPE_TEXT,
+        app_name_or_title=target_app,
+        parameters={"text": text},
+    )
+
+    dispatcher = ActionDispatcher()
+    loop = asyncio.get_running_loop()
+    res = await loop.run_in_executor(None, dispatcher.execute_action, descriptor)
+
+    status = ToolStatus.SUCCESS if res.success else ToolStatus.FAILURE
+    return ToolResult(
+        status=status,
+        data=f"Type text ({len(text)} chars): {res.evidence if res.success else res.error}",
+        error=res.error,
+        metadata={"action_id": res.action_id},
+    )
+
+
+@tool(
+    name        = "send_hotkey",
+    description = (
+        "Sends a keyboard shortcut (e.g. ['ctrl', 's'], ['alt', 'f4']). "
+        "Strictly enforces symmetrical modifier down/up and input ledger tracking."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "keys": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "List of key names to press in sequence (e.g. ['ctrl', 'c']).",
+            },
+            "target_app": {
+                "type": "string",
+                "description": "Optional application title to verify foreground before dispatch.",
+            },
+        },
+        "required": ["keys"],
+    },
+    category    = "action",
+    requires_confirmation = False,
+)
+async def send_hotkey(
+    keys: list[str],
+    target_app: Optional[str] = None,
+) -> ToolResult:
+    from jarvis.agent.action.action_dispatcher import (
+        ActionDispatcher,
+        UIActionDescriptor,
+        UIActionType,
+    )
+
+    descriptor = UIActionDescriptor(
+        action_type=UIActionType.SEND_HOTKEY,
+        app_name_or_title=target_app,
+        parameters={"keys": keys},
+    )
+
+    dispatcher = ActionDispatcher()
+    loop = asyncio.get_running_loop()
+    res = await loop.run_in_executor(None, dispatcher.execute_action, descriptor)
+
+    status = ToolStatus.SUCCESS if res.success else ToolStatus.FAILURE
+    return ToolResult(
+        status=status,
+        data=f"Send hotkey {'+'.join(keys)}: {res.evidence if res.success else res.error}",
+        error=res.error,
+        metadata={"action_id": res.action_id},
+    )
+
+
+@tool(
+    name        = "mouse_move",
+    description = (
+        "Moves physical mouse cursor to screen coordinates (x, y). "
+        "Coordinates are normalized over multi-monitor virtual desktop space."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "x": {"type": "integer", "description": "X coordinate in physical pixels."},
+            "y": {"type": "integer", "description": "Y coordinate in physical pixels."},
+        },
+        "required": ["x", "y"],
+    },
+    category    = "action",
+    requires_confirmation = False,
+)
+async def mouse_move(x: int, y: int) -> ToolResult:
+    from jarvis.agent.action.input_controller import WindowsInputController
+    ctrl = WindowsInputController()
+    loop = asyncio.get_running_loop()
+    ok = await loop.run_in_executor(None, ctrl.move_mouse, x, y)
+
+    status = ToolStatus.SUCCESS if ok else ToolStatus.FAILURE
+    return ToolResult(
+        status=status,
+        data=f"Mouse move to ({x}, {y}): {'Success' if ok else 'Failed'}",
+        error=None if ok else "SendInput move failed.",
+    )

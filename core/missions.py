@@ -103,10 +103,88 @@ class MissionStep:
             return StepExecutionClass.CONSEQUENT
         read_only_tools = {
             "read_file", "find_files", "list_directory", "take_screenshot",
-            "get_system_metrics", "get_battery_status", "ping_device"
+            "get_system_metrics", "get_battery_status", "ping_device",
+            "list_windows", "get_focused_window", "get_monitor_info",
+            "inspect_window_controls", "find_ui_target", "get_screen_context",
         }
         if self.tool_name in read_only_tools:
             return StepExecutionClass.READ_ONLY
+
+        # Active GUI actions: effect-aware classification
+        # We do NOT classify solely by physical mechanism.
+        # A click is not inherently CONSEQUENT; a SetValue is not inherently IDEMPOTENT.
+        if self.tool_name in ("click_ui_target", "set_ui_target_value", "type_text", "send_hotkey", "mouse_move"):
+            target_q = str(self.tool_args.get("target_query", "")).lower()
+            text_val = str(self.tool_args.get("text", "")).lower()
+
+            # Effect-aware semantic classification
+            # Do NOT classify actions solely by physical mechanism.
+            # A click is not inherently CONSEQUENT; a SetValue operation is not inherently IDEMPOTENT.
+            # Classification must consider: semantic target, intended effect, current state,
+            # desired state, reversibility, side effects, and destructive/financial/security consequences.
+
+            # 1. Destructive, financial, or security keywords immediately trigger CONSEQUENT / HIGH_RISK
+            consequential_keywords = {
+                "buy", "purchase", "pay", "order", "submit", "checkout", "billing", "invoice",
+                "delete", "remove", "drop", "erase", "format", "shutdown", "restart", "reboot",
+                "transfer", "wire", "deposit", "withdraw", "send money", "confirm payment",
+                "authorize", "grant", "revoke", "modify permission", "terminate", "kill",
+                "send message", "post", "publish", "commit", "push", "upload"
+            }
+            if any(k in target_q or k in text_val for k in consequential_keywords):
+                return StepExecutionClass.CONSEQUENT
+
+            # 2. Check SetValue semantics
+            if self.tool_name == "set_ui_target_value":
+                # Known safe/benign bounded settings (e.g. volume, brightness, zoom, search query filter, toggle threshold)
+                benign_setting_indicators = {
+                    "volume", "brightness", "contrast", "zoom", "filter", "search",
+                    "font size", "speed", "timeout", "delay", "language", "theme"
+                }
+                if any(b in target_q for b in benign_setting_indicators):
+                    return StepExecutionClass.IDEMPOTENT
+
+                # If the target is an explicit state transition with known target or idempotency key
+                if self.idempotency_key:
+                    return StepExecutionClass.IDEMPOTENT
+
+                # If the system cannot determine the semantic effect safely, fail closed or treat as CONSEQUENT
+                # rather than assuming low risk.
+                return StepExecutionClass.CONSEQUENT
+
+            # 3. Check Click semantics
+            if self.tool_name == "click_ui_target":
+                # Benign guarded state transitions (e.g., enable/disable toggle when desired state is specified)
+                state_transition_indicators = {"enable", "disable", "turn on", "turn off", "toggle", "mute", "unmute"}
+                if any(ind in target_q for ind in state_transition_indicators):
+                    if self.idempotency_key or "expected_toggle_state" in self.tool_args or "expected_window_appeared" in self.tool_args:
+                        return StepExecutionClass.IDEMPOTENT
+                    return StepExecutionClass.CONSEQUENT
+
+                # If target is explicitly state-bounded with an idempotency key
+                if self.idempotency_key:
+                    return StepExecutionClass.IDEMPOTENT
+
+                # Clicks with unverified or ambiguous effects default to CONSEQUENT
+                return StepExecutionClass.CONSEQUENT
+
+            # 4. Physical typing and hotkeys are sequential and modify cursor/buffer state
+            if self.tool_name in ("type_text", "send_hotkey"):
+                return StepExecutionClass.CONSEQUENT
+
+            # 5. Non-modifying mouse movement
+            if self.tool_name == "mouse_move":
+                return StepExecutionClass.IDEMPOTENT
+
+            # Fallback: if semantic effect cannot be determined safely, fail closed to CONSEQUENT
+            return StepExecutionClass.CONSEQUENT
+
+        consequent_gui_tools = {
+            "close_window", "submit_form", "delete_item", "drag_and_drop",
+        }
+        if self.tool_name in consequent_gui_tools:
+            return StepExecutionClass.CONSEQUENT
+
         return StepExecutionClass.CONSEQUENT if self.is_consequential else StepExecutionClass.UNKNOWN_SIDE_EFFECT
 
     def is_ready(self, completed_step_ids: set[str]) -> bool:
