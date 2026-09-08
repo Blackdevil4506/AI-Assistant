@@ -32,6 +32,7 @@ class IntentCategory(str, Enum):
     SCHEDULING       = "SCHEDULING"
     MEMORY_OPERATION = "MEMORY_OPERATION"
     VOICE_CONTROL    = "VOICE_CONTROL"
+    COMMUNICATION    = "COMMUNICATION"
     VISION           = "VISION"     # reserved — no-op until VisionModule
     UNKNOWN          = "UNKNOWN"
 
@@ -205,6 +206,22 @@ _PATTERN_SPECS: Dict[IntentCategory, Dict[str, Any]] = {
             r"\b(read|ocr)\s+(this\s+)?(image|screen|screenshot)\b",
         ],
         "entities": {},
+    },
+    IntentCategory.COMMUNICATION: {
+        "patterns": [
+            r"\b(send|draft|compose)\s+(a\s+)?(message|email|text|sms|whatsapp)\b",
+            r"\b(email|message|text|whatsapp|dm|ping)\s+\w+",
+            r"\b(tell|inform|remind|notify)\s+(appa|amma|dad|mom|father|mother|professor|him|her)\b",
+            r"\b(check|read|list|get)\s+(my\s+)?(unread\s+)?(emails?|messages?|inbox|whatsapp)\b",
+            r"\b(reply|respond)\s+(to\s+)?(that|this|him|her|them|the\s+email|the\s+message)\b",
+            r"\b(call|phone|ring)\s+\w+",
+            r"\bwhat(\'s|\s+is)\s+happening\s+in\s+my\s+(whatsapp|messages?|emails?)\b",
+            r"\b(archive|delete)\s+(the\s+)?(email|message)\b",
+        ],
+        "entities": {
+            "recipient": r"(?:to|tell|inform|email|message|text|call)\s+([A-Za-z0-9_\.\-]+)",
+            "channel": r"\b(whatsapp|gmail|outlook|email|sms|telegram|discord)\b",
+        },
     },
 }
 

@@ -7,3 +7,4 @@ from jarvis.agent.tools import system
 from jarvis.agent.tools import web
 from jarvis.agent.tools import memory
 from jarvis.agent.tools import browser
+from jarvis.agent.tools import communication

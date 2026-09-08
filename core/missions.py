@@ -110,17 +110,22 @@ class MissionStep:
             "inspect_window_controls", "find_ui_target", "get_screen_context",
             "get_connected_devices", "inspect_audio_endpoints", "get_system_power_status",
             "browser_detect", "browser_inspect", "browser_extract",
+            "comm_resolve_contact", "comm_list_messages", "comm_search", "comm_get_thread", "comm_summarize",
         }
         if self.tool_name in read_only_tools:
             return StepExecutionClass.READ_ONLY
 
         # Graceful close_window with verified HWND is state-bounded and idempotent
-        if self.tool_name in ("close_window", "browser_close", "browser_scroll"):
+        if self.tool_name in ("close_window", "browser_close", "browser_scroll", "comm_archive", "comm_mark_read"):
             return StepExecutionClass.IDEMPOTENT
 
-        # Browser Navigation: safe retry for standard HTTP/HTTPS navigation
-        if self.tool_name == "browser_navigate":
+        # Draft message & Browser Navigation: safe retry
+        if self.tool_name in ("browser_navigate", "comm_draft_message"):
             return StepExecutionClass.SAFE_RETRY
+
+        # Consequential communication actions (zero blind physical retries)
+        if self.tool_name in ("comm_send_message", "comm_reply", "comm_delete_message"):
+            return StepExecutionClass.CONSEQUENT
 
         # Browser Download: Effect-aware based on file extension
         if self.tool_name == "browser_download":

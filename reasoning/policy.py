@@ -101,6 +101,9 @@ class ReasoningPolicy:
         if category == IntentCategory.VOICE_CONTROL:
             return PlanStrategy.DIRECT_TOOL
 
+        if category == IntentCategory.COMMUNICATION:
+            return PlanStrategy.TOOL_CHAIN
+
         return PlanStrategy.LLM_GUIDED
 
     # ── LLM requirement ───────────────────────────────────────────────────────

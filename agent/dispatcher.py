@@ -71,7 +71,7 @@ class ToolDispatcher:
             logger.warning(f"Unknown tool called: '{tool_name}'")
             if self._metrics:
                 self._metrics.record_tool_call(tool_name, success=False, duration_s=time.monotonic() - start_t)
-            return ToolResult(success=False, data=f"Unknown tool: '{tool_name}'. This tool is not registered.")
+            return ToolResult(status=ToolStatus.FAILURE, data=f"Unknown tool: '{tool_name}'. This tool is not registered.")
 
         logger.info(f"Tool call: {tool_name}({_fmt_args(arguments)})")
 
@@ -86,7 +86,7 @@ class ToolDispatcher:
             if not approved:
                 if self._metrics:
                     self._metrics.record_tool_call(tool_name, success=False, duration_s=time.monotonic() - start_t)
-                return ToolResult(success=False, data=f"Action '{tool_name}' was denied or timed out, sir.")
+                return ToolResult(status=ToolStatus.DENIED, data=f"Action '{tool_name}' was denied or timed out, sir.")
 
         # Execute tool
         try:
@@ -109,13 +109,13 @@ class ToolDispatcher:
             logger.error(msg)
             if self._metrics:
                 self._metrics.record_tool_call(tool_name, success=False, duration_s=time.monotonic() - start_t)
-            return ToolResult(success=False, data=msg)
+            return ToolResult(status=ToolStatus.INVALID_ARGUMENTS, data=msg, error=str(exc))
         except Exception as exc:
             msg = f"Tool '{tool_name}' raised an error: {exc}"
             logger.error(msg, exc_info=True)
             if self._metrics:
                 self._metrics.record_tool_call(tool_name, success=False, duration_s=time.monotonic() - start_t)
-            return ToolResult(success=False, data=msg)
+            return ToolResult(status=ToolStatus.FAILURE, data=msg, error=str(exc))
 
     # ── Confirmation gate ─────────────────────────────────────────────────────
 
@@ -192,7 +192,7 @@ class ToolDispatcher:
             safe_results = await asyncio.gather(*tasks, return_exceptions=True)
             for r in safe_results:
                 if isinstance(r, Exception):
-                    results.append(ToolResult(success=False, data=f"Error: {r}"))
+                    results.append(ToolResult(status=ToolStatus.FAILURE, data=f"Error: {r}", error=str(r)))
                 else:
                     results.append(r)
 
