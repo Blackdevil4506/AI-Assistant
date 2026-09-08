@@ -338,6 +338,56 @@ class PlanExecutor:
 
     # ── Step execution ────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _evaluate_condition(actual: Any, expected: Any) -> bool:
+        """
+        Evaluates a step condition against actual state context.
+        Supports:
+        - Direct equality (actual == expected)
+        - Boolean equivalence ('true'/'false', 'on'/'off', '1'/'0', True/False)
+        - Numeric comparison if expected is a comparison dict (e.g. {'gt': 10}, {'lte': 5})
+        - String case-insensitive comparison
+        """
+        if actual == expected:
+            return True
+
+        if isinstance(expected, dict):
+            # Numeric comparison operators: 'gt', 'gte', 'lt', 'lte', 'eq', 'neq'
+            try:
+                act_num = float(actual)
+                if "gt" in expected and not (act_num > float(expected["gt"])):
+                    return False
+                if "gte" in expected and not (act_num >= float(expected["gte"])):
+                    return False
+                if "lt" in expected and not (act_num < float(expected["lt"])):
+                    return False
+                if "lte" in expected and not (act_num <= float(expected["lte"])):
+                    return False
+                if "eq" in expected and not (act_num == float(expected["eq"])):
+                    return False
+                if "neq" in expected and not (act_num != float(expected["neq"])):
+                    return False
+                return True
+            except (ValueError, TypeError):
+                return False
+
+        # Boolean equivalence checks
+        bool_map = {
+            "true": True, "1": True, "yes": True, "on": True, "enabled": True,
+            "false": False, "0": False, "no": False, "off": False, "disabled": False,
+        }
+        act_str = str(actual).strip().lower() if actual is not None else ""
+        exp_str = str(expected).strip().lower() if expected is not None else ""
+
+        if act_str in bool_map and exp_str in bool_map:
+            return bool_map[act_str] == bool_map[exp_str]
+
+        # Case-insensitive string comparison
+        if act_str and exp_str:
+            return act_str == exp_str
+
+        return False
+
     async def _run_step(
         self,
         step:  PlanStep,
@@ -347,6 +397,29 @@ class PlanExecutor:
             "reasoning.step_start",
             plan_id=state.plan.plan_id, step_id=step.step_id, step_type=step.step_type.value,
         )
+
+        # ── Conditional Execution Evaluation (Branch condition check) ──
+        cond_key = getattr(step, "condition_key", None)
+        if cond_key is not None:
+            expected = getattr(step, "expected_value", None)
+            actual = state.step_context.get(cond_key)
+            if not self._evaluate_condition(actual, expected):
+                logger.info(
+                    f"[executor] Step {step.step_id} condition not met "
+                    f"({cond_key}={actual!r} != {expected!r}); skipping step."
+                )
+                state.skipped.add(step.step_id)
+                if self._mission_store is not None and state.mission is not None:
+                    try:
+                        from jarvis.core.missions import MissionStatus
+                        m_step = state.mission.step_by_id(step.step_id)
+                        if m_step:
+                            m_step.status = MissionStatus.COMPLETED
+                            m_step.output = f"Condition not met ({cond_key}={actual!r} != {expected!r}); skipped."
+                            await self._mission_store.save(state.mission)
+                    except Exception as exc:
+                        logger.warning(f"[executor] failed to checkpoint skipped step {step.step_id}: {exc}")
+                return True, f"SKIPPED: Condition not met ({cond_key}={actual!r} != {expected!r})"
 
         # ── Atomic claim via MissionStore (prevents double-claim) ──
         if self._mission_store is not None and state.mission is not None:
@@ -615,6 +688,76 @@ class PlanExecutor:
 
         policy = step.on_failure
 
+        # ── Zero Blind Retry & Safe Re-perception Guard for CONSEQUENT Steps ──
+        is_consequent = getattr(step, "is_consequential", False)
+        if self._mission_store is not None and state.mission is not None:
+            m_step = state.mission.step_by_id(step.step_id)
+            if m_step is not None:
+                from jarvis.core.missions import StepExecutionClass
+                if m_step.classify_execution() in (StepExecutionClass.CONSEQUENT, StepExecutionClass.UNKNOWN_SIDE_EFFECT):
+                    is_consequent = True
+
+        if is_consequent:
+            logger.warning(
+                f"[executor] Step {step.step_id} is CONSEQUENT — physical re-execution prohibited. "
+                f"Attempting safe read-only re-perception to determine outcome."
+            )
+
+            # Attempt safe read-only re-perception check if verification/target context exists
+            re_perceived_success = False
+            if hasattr(self, "_tool_call") and self._tool_call is not None:
+                try:
+                    # If step had an expected_toggle_state or verification target, re-perceive controls
+                    w_title = step.tool_args.get("window_title")
+                    exp_state = step.tool_args.get("expected_toggle_state")
+                    if w_title and exp_state:
+                        inspect_res = await self._tool_call(
+                            "inspect_window_controls",
+                            {"window_title": w_title, "max_depth": 3},
+                        )
+                        raw_data = getattr(inspect_res, "data", inspect_res)
+                        if str(exp_state).lower() in str(raw_data).lower():
+                            logger.info(
+                                f"[executor] Re-perception confirmed intended transition occurred "
+                                f"({exp_state!r} found). Marking consequential step {step.step_id} SUCCESS."
+                            )
+                            re_perceived_success = True
+                except Exception as reperc_exc:
+                    logger.warning(f"[executor] Re-perception check error: {reperc_exc}")
+
+            if re_perceived_success:
+                state.completed.add(step.step_id)
+                if step.output_key:
+                    state.step_context[step.output_key] = "CONFIRMED_VIA_REPERCEPTION"
+                if self._mission_store is not None and state.mission is not None:
+                    try:
+                        from jarvis.core.missions import MissionStatus
+                        m_step = state.mission.step_by_id(step.step_id)
+                        if m_step:
+                            m_step.status = MissionStatus.COMPLETED
+                            m_step.output = "Confirmed via safe re-perception"
+                            await self._mission_store.save(state.mission)
+                    except Exception as exc:
+                        logger.warning(f"[executor] failed to checkpoint reperception success: {exc}")
+                return
+
+            # Zero physical retry: outcome definitely failed or remains ambiguous -> halt and fail closed
+            state.failed.add(step.step_id)
+            state.status         = ExecutionStatus.FAILED
+            state.error          = f"Consequential step failure (blind retry prohibited): {message}"
+            state.failed_step_id = step.step_id
+            if self._mission_store is not None and state.mission is not None:
+                try:
+                    from jarvis.core.missions import MissionStatus
+                    m_step = state.mission.step_by_id(step.step_id)
+                    if m_step:
+                        m_step.status = MissionStatus.FAILED
+                        m_step.error = state.error
+                        await self._mission_store.save(state.mission)
+                except Exception as exc:
+                    logger.warning(f"[executor] failed to checkpoint consequent failure: {exc}")
+            return
+
         if policy == FailurePolicy.RETRY and step.can_retry():
             backoff = min(2 ** step.retry_count, _MAX_BACKOFF_S)
             logger.warning(
@@ -627,8 +770,10 @@ class PlanExecutor:
             self._replace_step(state.plan, step.step_id, new_step)
             if self._mission_store is not None and state.mission is not None:
                 try:
+                    from jarvis.core.missions import MissionStatus
                     m_step = state.mission.step_by_id(step.step_id)
                     if m_step:
+                        m_step.status = MissionStatus.PENDING
                         m_step.retry_count = new_step.retry_count
                         m_step.error = f"Retrying: {message}"
                         await self._mission_store.save(state.mission)

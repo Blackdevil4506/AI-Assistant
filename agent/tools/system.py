@@ -995,3 +995,157 @@ async def mouse_move(x: int, y: int) -> ToolResult:
         data=f"Mouse move to ({x}, {y}): {'Success' if ok else 'Failed'}",
         error=None if ok else "SendInput move failed.",
     )
+
+
+# ── Phase 10.2.9: Native Hardware & Peripheral Sensing Tools ─────────────────
+
+@tool(
+    name        = "get_connected_devices",
+    description = (
+        "Enumerate connected hardware devices (USB, HID, PCI, serial) using native Windows SetupAPI. "
+        "Returns structured information on connected peripherals without raw shell execution."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "bus_type": {
+                "type": "string",
+                "description": "Bus type to filter by (e.g., 'USB', 'HID', 'PCI'). Pass null for all buses.",
+                "default": "USB",
+            },
+            "class_filter": {
+                "type": "string",
+                "description": "Optional Windows device class to filter by (e.g. 'HIDClass', 'Ports', 'Camera').",
+            },
+        },
+    },
+    category    = "system",
+    requires_confirmation = False,
+)
+async def get_connected_devices(
+    bus_type: Optional[str] = "USB",
+    class_filter: Optional[str] = None,
+) -> ToolResult:
+    from jarvis.runtime.device_manager import get_device_manager
+    dm = get_device_manager()
+    loop = asyncio.get_running_loop()
+    data = await loop.run_in_executor(None, dm.get_connected_devices, bus_type, class_filter)
+
+    error = data.get("error")
+    status = ToolStatus.FAILURE if error else ToolStatus.SUCCESS
+    return ToolResult(
+        status=status,
+        data=data,
+        error=error,
+    )
+
+
+@tool(
+    name        = "inspect_audio_endpoints",
+    description = (
+        "Enumerate audio endpoints (speakers, headphones, microphones) via native Windows SetupAPI. "
+        "Returns structured audio endpoint device topology."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {},
+    },
+    category    = "system",
+    requires_confirmation = False,
+)
+async def inspect_audio_endpoints() -> ToolResult:
+    from jarvis.runtime.device_manager import get_device_manager
+    dm = get_device_manager()
+    loop = asyncio.get_running_loop()
+    data = await loop.run_in_executor(None, dm.inspect_audio_endpoints)
+
+    error = data.get("error")
+    status = ToolStatus.FAILURE if error else ToolStatus.SUCCESS
+    return ToolResult(
+        status=status,
+        data=data,
+        error=error,
+    )
+
+
+@tool(
+    name        = "get_system_power_status",
+    description = (
+        "Read real-time battery charge, AC line status, and power saver state via native Windows kernel32 API. "
+        "Returns structured power status without spawning shell processes."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {},
+    },
+    category    = "system",
+    requires_confirmation = False,
+)
+async def get_system_power_status() -> ToolResult:
+    from jarvis.runtime.device_manager import get_device_manager
+    dm = get_device_manager()
+    loop = asyncio.get_running_loop()
+    data = await loop.run_in_executor(None, dm.get_system_power_status)
+
+    error = data.get("error")
+    status = ToolStatus.FAILURE if error else ToolStatus.SUCCESS
+    return ToolResult(
+        status=status,
+        data=data,
+        error=error,
+    )
+
+
+# ── close_window ─────────────────────────────────────────────────────────────
+
+@tool(
+    name        = "close_window",
+    description = (
+        "Safely post a WM_CLOSE message to a targeted window handle (HWND). "
+        "Verifies window existence and optional process name/PID ownership before closing. "
+        "Never terminates processes or touches unverified pre-existing windows."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "hwnd": {
+                "type": "integer",
+                "description": "Handle to the window to close gracefully.",
+            },
+            "expected_process_name": {
+                "type": "string",
+                "description": "Optional process executable name (e.g. 'SystemSettings.exe') to verify ownership.",
+            },
+            "expected_pid": {
+                "type": "integer",
+                "description": "Optional PID to verify ownership.",
+            },
+        },
+        "required": ["hwnd"],
+    },
+    category    = "system",
+    requires_confirmation = False,
+)
+async def close_window(
+    hwnd: int,
+    expected_process_name: Optional[str] = None,
+    expected_pid: Optional[int] = None,
+) -> ToolResult:
+    from jarvis.runtime.window_manager import get_window_manager
+    wm = get_window_manager()
+    loop = asyncio.get_running_loop()
+    closed = await loop.run_in_executor(
+        None,
+        wm.safe_close_window,
+        hwnd,
+        expected_process_name,
+        expected_pid,
+    )
+    if closed:
+        return ToolResult(status=ToolStatus.SUCCESS, data=f"Window {hwnd} closed gracefully.")
+    else:
+        return ToolResult(
+            status=ToolStatus.FAILURE,
+            data=f"Failed to safely close window {hwnd} (verification failed, window hung, or not found).",
+            error="Window close verification failed",
+        )

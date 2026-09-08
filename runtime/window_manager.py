@@ -372,3 +372,71 @@ class WindowManager:
             if query == curr_proc or query in curr_proc:
                 matches.append(w)
         return matches
+
+    def safe_close_window(
+        self,
+        hwnd: int,
+        expected_process_name: Optional[str] = None,
+        expected_pid: Optional[int] = None,
+        timeout_s: float = 2.0,
+    ) -> bool:
+        """
+        Safely post a WM_CLOSE message to a targeted window.
+        Rules:
+        - Must be a valid active window (IsWindow).
+        - Verifies that HWND matches expected_process_name / expected_pid if provided.
+        - Never terminates process; sends graceful WM_CLOSE.
+        - Waits up to timeout_s for window handle to disappear.
+        """
+        if not IS_WINDOWS or not hwnd:
+            return False
+
+        user32 = ctypes.windll.user32
+        if not user32.IsWindow(hwnd):
+            return False
+
+        # Verify process association if requested
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if expected_pid is not None and pid.value != expected_pid:
+            logger.warning(
+                f"[WindowManager] safe_close_window rejected: HWND {hwnd} PID {pid.value} "
+                f"!= expected PID {expected_pid}"
+            )
+            return False
+
+        if expected_process_name:
+            proc_name = self._get_process_name(pid.value).lower().removesuffix(".exe")
+            exp_name = expected_process_name.lower().removesuffix(".exe")
+            if exp_name not in proc_name and proc_name not in exp_name:
+                logger.warning(
+                    f"[WindowManager] safe_close_window rejected: HWND {hwnd} process {proc_name} "
+                    f"does not match expected {exp_name}"
+                )
+                return False
+
+        WM_CLOSE = 0x0010
+        # PostMessage rather than SendMessage to avoid blocking if the app is hung
+        posted = bool(user32.PostMessageW(hwnd, WM_CLOSE, 0, 0))
+        if not posted:
+            return False
+
+        # Bounded readiness polling for window closure
+        start = time.time()
+        while time.time() - start < timeout_s:
+            if not user32.IsWindow(hwnd):
+                return True
+            time.sleep(0.05)
+
+        return not bool(user32.IsWindow(hwnd))
+
+
+_GLOBAL_WINDOW_MANAGER: Optional[WindowManager] = None
+
+
+def get_window_manager() -> WindowManager:
+    """Return the global singleton instance of WindowManager."""
+    global _GLOBAL_WINDOW_MANAGER
+    if _GLOBAL_WINDOW_MANAGER is None:
+        _GLOBAL_WINDOW_MANAGER = WindowManager()
+    return _GLOBAL_WINDOW_MANAGER

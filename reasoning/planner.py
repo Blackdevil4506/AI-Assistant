@@ -75,8 +75,10 @@ class PlanStep:
     max_retries: int                 = 2
     timeout_s:   float               = 20.0
     on_failure:  FailurePolicy       = FailurePolicy.RETRY
-    output_key:  Optional[str]       = None    # key stored in shared step-context
-    input_from:  Optional[str]       = None    # step_id whose output feeds this step
+    output_key:     Optional[str]       = None    # key stored in shared step-context
+    input_from:     Optional[str]       = None    # step_id whose output feeds this step
+    condition_key:  Optional[str]       = None    # for conditional execution
+    expected_value: Optional[Any]       = None    # expected value for condition_key
 
     def is_ready(self, completed: set[str]) -> bool:
         """True when all dependency steps have completed."""
@@ -109,6 +111,8 @@ class PlanStep:
             on_failure       = StepFailurePolicy(self.on_failure.value),
             output_key       = self.output_key,
             input_from       = self.input_from,
+            condition_key    = self.condition_key,
+            expected_value   = self.expected_value,
             idempotency_key  = getattr(self, "idempotency_key", None),
             is_consequential = getattr(self, "is_consequential", False),
         )
@@ -127,18 +131,20 @@ class PlanStep:
                 failure_pol = FailurePolicy.RETRY
 
         step = cls(
-            step_id     = ms.step_id,
-            step_type   = ms.step_type,
-            tool_name   = ms.tool_name,
-            tool_args   = dict(ms.tool_args or {}),
-            prompt_hint = getattr(ms, "prompt_hint", None),
-            depends_on  = list(ms.depends_on or []),
-            retry_count = ms.retry_count,
-            max_retries = ms.max_retries,
-            timeout_s   = getattr(ms, "timeout_s", 20.0),
-            on_failure  = failure_pol,
-            output_key  = ms.output_key,
-            input_from  = getattr(ms, "input_from", None),
+            step_id        = ms.step_id,
+            step_type      = ms.step_type,
+            tool_name      = ms.tool_name,
+            tool_args      = dict(ms.tool_args or {}),
+            prompt_hint    = getattr(ms, "prompt_hint", None),
+            depends_on     = list(ms.depends_on or []),
+            retry_count    = ms.retry_count,
+            max_retries    = ms.max_retries,
+            timeout_s      = getattr(ms, "timeout_s", 20.0),
+            on_failure     = failure_pol,
+            output_key     = ms.output_key,
+            input_from     = getattr(ms, "input_from", None),
+            condition_key  = getattr(ms, "condition_key", None),
+            expected_value = getattr(ms, "expected_value", None),
         )
         step.is_consequential = getattr(ms, "is_consequential", False)
         step.idempotency_key = getattr(ms, "idempotency_key", None)
@@ -318,7 +324,13 @@ class TaskPlanner:
         plan_id   = str(uuid.uuid4())
         steps: List[PlanStep] = []
 
-        if strategy == PlanStrategy.CONVERSATION:
+        # ── Phase 10.2.9: Subordinate Compound Desktop Planner ──
+        from jarvis.reasoning.compound_planner import CompoundDesktopPlanner
+        compound_helper = CompoundDesktopPlanner()
+        if compound_helper.is_compound_desktop_intent(intent):
+            steps = compound_helper.synthesize_compound_mission(intent, context)
+            strategy = PlanStrategy.TOOL_CHAIN
+        elif strategy == PlanStrategy.CONVERSATION:
             steps = self._build_conversation(intent, retries)
 
         elif strategy == PlanStrategy.DIRECT_TOOL:
@@ -684,6 +696,13 @@ def _resolve_system(text: str, ents: Dict) -> tuple[Optional[str], Dict]:
         return "set_volume", {"level": level}
     if "screenshot" in text:
         return "take_screenshot", {}
+    if any(w in text for w in ("usb", "peripherals", "connected devices")):
+        bus = "USB" if "usb" in text else None
+        return "get_connected_devices", {"bus_type": bus}
+    if any(w in text for w in ("audio endpoints", "sound devices", "speakers", "microphones")):
+        return "inspect_audio_endpoints", {}
+    if any(w in text for w in ("battery", "power status", "charging", "ac power")):
+        return "get_system_power_status", {}
     if any(w in text for w in ("restart", "reboot")):
         return "run_command", {"command": "shutdown /r /t 0"}
     return None, {}

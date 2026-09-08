@@ -79,6 +79,8 @@ class MissionStep:
     completed_at:       Optional[float]      = None
     output_key:         Optional[str]        = None
     input_from:         Optional[str]        = None
+    condition_key:      Optional[str]        = None
+    expected_value:     Optional[Any]        = None
     idempotency_key:    Optional[str]        = None
     is_consequential:   bool                 = False
     execution_class:    StepExecutionClass   = StepExecutionClass.READ_ONLY
@@ -106,9 +108,14 @@ class MissionStep:
             "get_system_metrics", "get_battery_status", "ping_device",
             "list_windows", "get_focused_window", "get_monitor_info",
             "inspect_window_controls", "find_ui_target", "get_screen_context",
+            "get_connected_devices", "inspect_audio_endpoints", "get_system_power_status",
         }
         if self.tool_name in read_only_tools:
             return StepExecutionClass.READ_ONLY
+
+        # Graceful close_window with verified HWND is state-bounded and idempotent
+        if self.tool_name == "close_window":
+            return StepExecutionClass.IDEMPOTENT
 
         # Active GUI actions: effect-aware classification
         # We do NOT classify solely by physical mechanism.
@@ -212,6 +219,8 @@ class MissionStep:
             "completed_at":     self.completed_at,
             "output_key":       self.output_key,
             "input_from":       self.input_from,
+            "condition_key":    self.condition_key,
+            "expected_value":   self.expected_value,
             "idempotency_key":  self.idempotency_key,
             "is_consequential": self.is_consequential,
             "execution_class":  getattr(self.execution_class, 'value', None) or str(self.execution_class).split('.')[-1],
@@ -288,6 +297,8 @@ class MissionStep:
             completed_at     = data.get("completed_at"),
             output_key       = data.get("output_key"),
             input_from       = data.get("input_from"),
+            condition_key    = data.get("condition_key"),
+            expected_value   = data.get("expected_value"),
             idempotency_key  = data.get("idempotency_key"),
             is_consequential = bool(data.get("is_consequential", False)),
             execution_class  = exec_class,

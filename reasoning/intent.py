@@ -67,6 +67,9 @@ _PATTERN_SPECS: Dict[IntentCategory, Dict[str, Any]] = {
             r"\blist\s+processes?\b",
             r"\bkill\s+process\b",
             r"\b(increase|decrease|raise|lower)\s+(volume|brightness)\b",
+            r"\b(usb|usb\s+port|connected\s+devices?|peripherals?)\b",
+            r"\b(audio\s+endpoints?|speakers?|microphones?|sound\s+devices?)\b",
+            r"\b(battery\s+status|power\s+status|charging\s+status|ac\s+power)\b",
         ],
         "entities": {
             "app_name": r"(?:open|launch|start|close|exit|quit)\s+(\w[\w\s]*?)(?:\s|$)",
