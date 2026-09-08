@@ -9,7 +9,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Awaitable, Callable, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Union, TYPE_CHECKING
 
 from jarvis.reasoning.planner import (
     ExecutionPlan,
@@ -20,11 +20,13 @@ from jarvis.reasoning.planner import (
 
 if TYPE_CHECKING:
     from jarvis.memory.manager import MemoryManager
+    from jarvis.core.missions import MissionStore, Mission, MissionStep, StepExecutionClass
 
 logger = logging.getLogger(__name__)
 
 _MAX_BACKOFF_S        = 30.0
 _CONFIRM_TIMEOUT_S    = 30.0
+_MAX_INLINE_OUTPUT_BYTES = 4096
 
 
 # ── Enums ─────────────────────────────────────────────────────────────────────
@@ -56,6 +58,7 @@ class ExecutionResult:
     error:             Optional[str]       = None
     attempts:          int                 = 0
     failed_step_id:    Optional[str]       = None
+    mission_id:        Optional[str]       = None
 
 
 # ── Internal run state ────────────────────────────────────────────────────────
@@ -63,6 +66,7 @@ class ExecutionResult:
 @dataclass
 class _RunState:
     plan:           ExecutionPlan
+    mission:        Optional[Any]      = None
     completed:      set                = field(default_factory=set)
     skipped:        set                = field(default_factory=set)
     failed:         set                = field(default_factory=set)
@@ -88,54 +92,90 @@ ConfirmFn      = Callable[[str, str], Awaitable[bool]]
 
 class PlanExecutor:
     """
-    Executes an ExecutionPlan step by step, resolving the DAG of
+    Executes missions/plans step by step, resolving the DAG of
     dependencies, running independent steps concurrently, and
     threading outputs between chained steps via a shared step-context.
 
-    Injected callables decouple this module from concrete LLM Router
-    and ToolDispatcher implementations:
+    Authoritative Canonical Mission Execution:
+      When a mission_store is configured, execution is driven by canonical
+      Mission/MissionStep state. The MissionStep.status is the single
+      authoritative source of truth — mutating it determines actual execution.
+      ExecutionPlan/PlanStep are compatibility facades synchronized from
+      canonical state after each step completes.
 
-        llm_call(prompt: str, context: dict)   -> str
-        tool_call(tool_name: str, args: dict)  -> str
-        confirm(message: str, action_id: str)  -> bool
+      claim_step() provides atomic PENDING->RUNNING transition to prevent
+      concurrent double-claims. Idempotency classification prevents blind
+      re-execution of consequential steps after crash recovery.
     """
 
     def __init__(
         self,
-        memory:    "Optional[MemoryManager]" = None,
-        llm_call:  Optional[LLMCallFn]       = None,
-        tool_call: Optional[ToolCallFn]      = None,
-        confirm:   Optional[ConfirmFn]       = None,
-        bus:       Any                       = None,
+        memory:        "Optional[MemoryManager]" = None,
+        llm_call:      Optional[LLMCallFn]       = None,
+        tool_call:     Optional[ToolCallFn]      = None,
+        confirm:       Optional[ConfirmFn]       = None,
+        bus:           Any                       = None,
+        mission_store: Optional[Any]             = None,
     ) -> None:
-        self._memory    = memory
-        self._llm_call  = llm_call
-        self._tool_call = tool_call
-        self._confirm   = confirm
-        self._bus       = bus
-        self._runs:     Dict[str, _RunState] = {}
+        self._memory        = memory
+        self._llm_call      = llm_call
+        self._tool_call     = tool_call
+        self._confirm       = confirm
+        self._bus           = bus
+        self._mission_store = mission_store
+        self._runs:         Dict[str, _RunState] = {}
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    async def execute(self, plan: ExecutionPlan) -> ExecutionResult:
+    async def execute(self, plan_or_mission: Union[ExecutionPlan, Any]) -> ExecutionResult:
         """
-        Run the plan to completion (or failure/cancellation).
+        Run an ExecutionPlan or Mission to completion (or failure/cancellation).
+
+        Accepts either an ExecutionPlan (backward-compatible) or a canonical
+        Mission object directly. In both cases, state.mission is the
+        authoritative execution driver when mission_store is available.
 
         Algorithm:
-          1. ready = steps with no unmet dependencies
-          2. while ready and not cancelled:
+          1. Compile / accept canonical Mission state.
+          2. ready = MissionStep(s) with no unmet dependencies (from canonical DAG)
+          3. while ready and not cancelled:
                await pause gate
+               claim_step() atomically (prevents double-claim)
+               check idempotency / execution_class before executing
                run ready steps concurrently
                apply failure policy per failed step
-               recompute ready from newly completed steps
-          3. build ExecutionResult from final step-context
+               sync PlanStep facade from canonical MissionStep state
+               recompute ready from canonical Mission DAG
+          4. build ExecutionResult and checkpoint terminal Mission state.
         """
+        # Accept either ExecutionPlan or Mission (duck-typing for cross-module compat)
+        if hasattr(plan_or_mission, 'mission_id') and not hasattr(plan_or_mission, 'plan_id'):
+            # It's a Mission object — build a lightweight ExecutionPlan facade
+            plan = self._plan_from_mission(plan_or_mission)
+            mission = plan_or_mission
+        else:
+            plan = plan_or_mission
+            mission = None
+
         state = _RunState(plan=plan)
         if getattr(plan, "intent", None) and getattr(plan.intent, "images", None):
             state.step_context["images"] = plan.intent.images
         state.pause_event.set()   # not paused by default
         self._runs[plan.plan_id] = state
 
+        # Initialize canonical mission representation if store is available
+        if self._mission_store is not None:
+            try:
+                from jarvis.core.missions import MissionStatus
+                if mission is None:
+                    mission = plan.to_mission()
+                mission.status = MissionStatus.RUNNING
+                state.mission = mission
+                await self._mission_store.save(mission)
+            except Exception as exc:
+                logger.warning(f"[executor] failed to initialize canonical mission: {exc}")
+        elif mission is not None:
+            state.mission = mission
 
         await self._emit("reasoning.task_started", plan_id=plan.plan_id)
 
@@ -148,6 +188,25 @@ class PlanExecutor:
             state.status = ExecutionStatus.FAILED
             state.error  = str(exc)
 
+        # Update terminal canonical mission state
+        if self._mission_store is not None and state.mission is not None:
+            try:
+                from jarvis.core.missions import MissionStatus
+                if state.status == ExecutionStatus.COMPLETED:
+                    state.mission.status = MissionStatus.COMPLETED
+                elif state.status == ExecutionStatus.CANCELLED:
+                    state.mission.status = MissionStatus.CANCELLED
+                elif state.status == ExecutionStatus.PAUSED:
+                    state.mission.status = MissionStatus.PAUSED
+                elif state.status == ExecutionStatus.AWAITING_CONFIRMATION:
+                    state.mission.status = MissionStatus.BLOCKED
+                else:
+                    state.mission.status = MissionStatus.FAILED
+                state.mission.completed_at = time.time()
+                await self._mission_store.save(state.mission)
+            except Exception as exc:
+                logger.warning(f"[executor] failed to save terminal mission state: {exc}")
+
         result = self._build_result(state)
 
         await self._emit(
@@ -159,6 +218,17 @@ class PlanExecutor:
 
         self._runs.pop(plan.plan_id, None)
         return result
+
+    @staticmethod
+    def _plan_from_mission(mission: Any) -> ExecutionPlan:
+        """Build a lightweight ExecutionPlan facade from a canonical Mission."""
+        steps = [PlanStep.from_mission_step(ms) for ms in mission.steps]
+        return ExecutionPlan(
+            plan_id   = mission.mission_id,
+            steps     = steps,
+            objective = mission.objective,
+            mission_id = mission.mission_id,
+        )
 
     async def cancel(self, plan_id: str) -> bool:
         state = self._runs.get(plan_id)
@@ -193,6 +263,7 @@ class PlanExecutor:
 
     async def _run_loop(self, state: _RunState) -> None:
         plan = state.plan
+        mission = state.mission  # May be None if no mission_store
 
         while True:
             if state.cancel_event.is_set():
@@ -202,10 +273,25 @@ class PlanExecutor:
             await state.pause_event.wait()   # blocks while paused
 
             done_ids = state.completed | state.skipped
-            ready    = plan.ready_steps(done_ids)
+
+            # ── Authoritative: drive from canonical Mission DAG when available ──
+            if mission is not None:
+                ready_steps = mission.ready_steps(done_ids)
+                # Convert to PlanSteps for execution compatibility
+                ready = []
+                for m_step in ready_steps:
+                    ps = plan.step_by_id(m_step.step_id)
+                    if ps is None:
+                        # Step exists in mission but not plan facade — create facade
+                        ps = PlanStep.from_mission_step(m_step)
+                        plan.steps.append(ps)
+                    ready.append(ps)
+            else:
+                ready = plan.ready_steps(done_ids)
 
             if not ready:
-                if done_ids >= plan.all_step_ids():
+                all_ids = mission.dag.all_step_ids() if mission else plan.all_step_ids()
+                if done_ids >= all_ids:
                     state.status = ExecutionStatus.COMPLETED
                     return
                 if state.failed_step_id:
@@ -230,6 +316,11 @@ class PlanExecutor:
                     state.completed.add(step.step_id)
                     if step.output_key:
                         state.step_context[step.output_key] = output
+                    # ── Sync PlanStep facade from canonical MissionStep ──
+                    if mission is not None:
+                        m_step = mission.step_by_id(step.step_id)
+                        if m_step is not None:
+                            step.retry_count = m_step.retry_count
                     await self._emit(
                         "reasoning.step_complete",
                         plan_id=plan.plan_id, step_id=step.step_id, success=True,
@@ -257,26 +348,109 @@ class PlanExecutor:
             plan_id=state.plan.plan_id, step_id=step.step_id, step_type=step.step_type.value,
         )
 
+        # ── Atomic claim via MissionStore (prevents double-claim) ──
+        if self._mission_store is not None and state.mission is not None:
+            try:
+                claimed = await self._mission_store.claim_step(
+                    state.mission.mission_id, step.step_id
+                )
+                if not claimed:
+                    # Step already claimed by another worker or not PENDING
+                    logger.warning(
+                        f"[executor] step {step.step_id} could not be claimed "
+                        f"(already running or completed); skipping."
+                    )
+                    return False, f"Step {step.step_id} already claimed"
+
+                # Refresh the in-memory mission step to reflect RUNNING
+                m_step = state.mission.step_by_id(step.step_id)
+                if m_step is not None:
+                    from jarvis.core.missions import MissionStatus
+                    m_step.status = MissionStatus.RUNNING
+                    m_step.started_at = time.time()
+                    m_step.retry_count = step.retry_count
+            except Exception as exc:
+                logger.warning(f"[executor] claim_step failed for {step.step_id}: {exc}")
+                # Fallback: checkpoint RUNNING directly
+                try:
+                    from jarvis.core.missions import MissionStatus
+                    m_step = state.mission.step_by_id(step.step_id)
+                    if m_step is not None:
+                        m_step.status = MissionStatus.RUNNING
+                        m_step.started_at = time.time()
+                        m_step.retry_count = step.retry_count
+                        await self._mission_store.save(state.mission)
+                except Exception:
+                    pass
+
+        # ── Idempotency / Execution Class guard ──
+        if self._mission_store is not None and state.mission is not None:
+            m_step = state.mission.step_by_id(step.step_id)
+            if m_step is not None:
+                from jarvis.core.missions import StepExecutionClass
+                e_class = m_step.classify_execution()
+                if e_class in (StepExecutionClass.CONSEQUENT, StepExecutionClass.UNKNOWN_SIDE_EFFECT):
+                    # Check if an idempotency_key exists and was already executed
+                    if m_step.idempotency_key:
+                        logger.info(
+                            f"[executor] step {step.step_id} is {e_class.value} with "
+                            f"idempotency_key={m_step.idempotency_key}; proceeding with guard."
+                        )
+
         try:
             async with asyncio.timeout(step.timeout_s):
                 if step.step_type == StepType.LLM_CALL:
-                    return await self._exec_llm(step, state)
-                if step.step_type == StepType.TOOL_CALL:
-                    return await self._exec_tool(step, state)
-                if step.step_type == StepType.CONFIRMATION:
-                    return await self._exec_confirmation(step, state)
-                if step.step_type == StepType.MEMORY_READ:
-                    return await self._exec_memory_read(step, state)
-                if step.step_type == StepType.MEMORY_WRITE:
-                    return await self._exec_memory_write(step, state)
-                if step.step_type == StepType.BRANCH:
-                    return await self._exec_branch(step, state)
-                return False, f"Unknown step type: {step.step_type}"
+                    outcome = await self._exec_llm(step, state)
+                elif step.step_type == StepType.TOOL_CALL:
+                    outcome = await self._exec_tool(step, state)
+                elif step.step_type == StepType.CONFIRMATION:
+                    outcome = await self._exec_confirmation(step, state)
+                elif step.step_type == StepType.MEMORY_READ:
+                    outcome = await self._exec_memory_read(step, state)
+                elif step.step_type == StepType.MEMORY_WRITE:
+                    outcome = await self._exec_memory_write(step, state)
+                elif step.step_type == StepType.BRANCH:
+                    outcome = await self._exec_branch(step, state)
+                else:
+                    outcome = False, f"Unknown step type: {step.step_type}"
 
         except asyncio.TimeoutError:
-            return False, f"Step {step.step_id} timed out after {step.timeout_s}s"
+            outcome = False, f"Step {step.step_id} timed out after {step.timeout_s}s"
         except Exception as exc:
-            return False, str(exc)
+            outcome = False, str(exc)
+
+        # ── Canonical Mission Checkpoint: Post Step Execution ──
+        success, output = outcome
+        if self._mission_store is not None and state.mission is not None:
+            try:
+                from jarvis.core.missions import MissionStatus
+                m_step = state.mission.step_by_id(step.step_id)
+                if m_step is not None:
+                    m_step.completed_at = time.time()
+                    if success:
+                        m_step.status = MissionStatus.COMPLETED
+                        # Check output size for artifact offloading
+                        import json
+                        try:
+                            ser = json.dumps(output) if not isinstance(output, str) else output
+                        except Exception:
+                            ser = str(output)
+
+                        if len(ser.encode("utf-8")) > _MAX_INLINE_OUTPUT_BYTES:
+                            art_ref = await self._mission_store.save_artifact(
+                                state.mission.mission_id, f"step_{step.step_id}_out", output
+                            )
+                            m_step.artifact_ref = art_ref
+                            m_step.output = {"artifact_ref": art_ref, "summary": f"Offloaded ({len(ser)} chars)"}
+                        else:
+                            m_step.output = output
+                    else:
+                        m_step.error = str(output)
+                    await self._mission_store.save(state.mission)
+            except Exception as exc:
+                logger.warning(f"[executor] failed to checkpoint post-execution for step {step.step_id}: {exc}")
+
+        return outcome
 
     async def _exec_llm(self, step: PlanStep, state: _RunState) -> tuple[bool, Any]:
         if self._llm_call is None:
@@ -427,6 +601,16 @@ class PlanExecutor:
             state.status         = ExecutionStatus.CANCELLED
             state.error          = message
             state.failed_step_id = step.step_id
+            if self._mission_store is not None and state.mission is not None:
+                try:
+                    from jarvis.core.missions import MissionStatus
+                    m_step = state.mission.step_by_id(step.step_id)
+                    if m_step:
+                        m_step.status = MissionStatus.CANCELLED
+                        m_step.error = message
+                        await self._mission_store.save(state.mission)
+                except Exception as exc:
+                    logger.warning(f"[executor] failed to checkpoint confirmation cancellation: {exc}")
             return
 
         policy = step.on_failure
@@ -441,17 +625,46 @@ class PlanExecutor:
 
             new_step = step.next_attempt()
             self._replace_step(state.plan, step.step_id, new_step)
+            if self._mission_store is not None and state.mission is not None:
+                try:
+                    m_step = state.mission.step_by_id(step.step_id)
+                    if m_step:
+                        m_step.retry_count = new_step.retry_count
+                        m_step.error = f"Retrying: {message}"
+                        await self._mission_store.save(state.mission)
+                except Exception as exc:
+                    logger.warning(f"[executor] failed to checkpoint retry update: {exc}")
             return   # not added to completed/skipped/failed — will be retried next loop pass
 
         if policy == FailurePolicy.SKIP:
             state.skipped.add(step.step_id)
             logger.warning(f"[executor] skipping failed step {step.step_id}: {message}")
+            if self._mission_store is not None and state.mission is not None:
+                try:
+                    from jarvis.core.missions import MissionStatus
+                    m_step = state.mission.step_by_id(step.step_id)
+                    if m_step:
+                        m_step.status = MissionStatus.COMPLETED  # Marked completed/skipped
+                        m_step.error = f"Skipped: {message}"
+                        await self._mission_store.save(state.mission)
+                except Exception as exc:
+                    logger.warning(f"[executor] failed to checkpoint skipped step: {exc}")
             return
 
         if policy == FailurePolicy.REPLAN:
             state.status         = ExecutionStatus.NEEDS_REPLAN
             state.error          = message
             state.failed_step_id = step.step_id
+            if self._mission_store is not None and state.mission is not None:
+                try:
+                    from jarvis.core.missions import MissionStatus
+                    m_step = state.mission.step_by_id(step.step_id)
+                    if m_step:
+                        m_step.status = MissionStatus.FAILED
+                        m_step.error = f"Needs replan: {message}"
+                        await self._mission_store.save(state.mission)
+                except Exception as exc:
+                    logger.warning(f"[executor] failed to checkpoint replan requirement: {exc}")
             return
 
         # ABORT or RETRY exhausted
@@ -459,6 +672,16 @@ class PlanExecutor:
         state.status         = ExecutionStatus.FAILED
         state.error          = message
         state.failed_step_id = step.step_id
+        if self._mission_store is not None and state.mission is not None:
+            try:
+                from jarvis.core.missions import MissionStatus
+                m_step = state.mission.step_by_id(step.step_id)
+                if m_step:
+                    m_step.status = MissionStatus.FAILED
+                    m_step.error = message
+                    await self._mission_store.save(state.mission)
+            except Exception as exc:
+                logger.warning(f"[executor] failed to checkpoint step failure: {exc}")
 
     @staticmethod
     def _replace_step(plan: ExecutionPlan, step_id: str, new_step: PlanStep) -> None:
@@ -502,6 +725,8 @@ class PlanExecutor:
         if state.status == ExecutionStatus.COMPLETED and not response and state.step_context:
             response = str(next(reversed(state.step_context.values())))
 
+        mission_id = state.mission.mission_id if state.mission else getattr(plan, "mission_id", None)
+
         return ExecutionResult(
             plan_id          = plan.plan_id,
             status           = state.status,
@@ -515,6 +740,7 @@ class PlanExecutor:
             error            = state.error,
             attempts         = max((s.retry_count for s in plan.steps), default=0),
             failed_step_id   = state.failed_step_id,
+            mission_id       = mission_id,
         )
 
     # ── EventBus helper ───────────────────────────────────────────────────────

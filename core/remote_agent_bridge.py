@@ -369,3 +369,31 @@ class RemoteAgentBridge:
             await self.bus.emit("agent.confirm_resolve", action_id=action_id, confirmed=approved)
 
         return True, None
+
+    async def query_mission_status(self, mission_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Allows remote devices (e.g. Android) to query the authoritative canonical
+        mission state, progress, current step, and failure/recovery status.
+        """
+        if not self.mission_store:
+            return None
+        msn = await self.mission_store.load(mission_id)
+        if not msn:
+            return None
+        steps_total = len(msn.steps)
+        steps_completed = sum(1 for s in msn.steps if s.status.value == "COMPLETED")
+        curr_step = next((s for s in msn.steps if s.status.value in ("RUNNING", "BLOCKED")), None)
+
+        return {
+            "mission_id": msn.mission_id,
+            "objective": msn.objective,
+            "status": msn.status.value,
+            "steps_total": steps_total,
+            "steps_completed": steps_completed,
+            "progress_percent": round((steps_completed / steps_total * 100), 1) if steps_total > 0 else 0.0,
+            "current_step": curr_step.title if curr_step else None,
+            "current_step_status": curr_step.status.value if curr_step else None,
+            "created_at": msn.created_at,
+            "completed_at": msn.completed_at,
+            "metadata": msn.metadata,
+        }

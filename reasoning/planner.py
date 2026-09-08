@@ -4,6 +4,7 @@ jarvis/reasoning/planner.py
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -90,6 +91,59 @@ class PlanStep:
         s = copy.replace(self, retry_count=self.retry_count + 1)
         return s
 
+    def to_mission_step(self) -> Any:
+        """Convert this PlanStep into a canonical core.missions.MissionStep."""
+        from jarvis.core.missions import MissionStep, MissionStatus, StepFailurePolicy
+        ms = MissionStep(
+            step_id          = self.step_id,
+            title            = self.tool_name or self.prompt_hint or self.step_id,
+            step_type        = self.step_type,
+            tool_name        = self.tool_name,
+            tool_args        = dict(self.tool_args),
+            prompt_hint      = self.prompt_hint,
+            depends_on       = list(self.depends_on),
+            status           = MissionStatus.PENDING,
+            retry_count      = self.retry_count,
+            max_retries      = self.max_retries,
+            timeout_s        = self.timeout_s,
+            on_failure       = StepFailurePolicy(self.on_failure.value),
+            output_key       = self.output_key,
+            input_from       = self.input_from,
+            idempotency_key  = getattr(self, "idempotency_key", None),
+            is_consequential = getattr(self, "is_consequential", False),
+        )
+        ms.execution_class = ms.classify_execution()
+        return ms
+
+    @classmethod
+    def from_mission_step(cls, ms: Any) -> "PlanStep":
+        """Convert a canonical core.missions.MissionStep into a PlanStep."""
+        from jarvis.core.missions import MissionStep
+        failure_pol = FailurePolicy.RETRY
+        if hasattr(ms, "on_failure") and ms.on_failure:
+            try:
+                failure_pol = FailurePolicy(ms.on_failure.value if hasattr(ms.on_failure, "value") else str(ms.on_failure))
+            except Exception:
+                failure_pol = FailurePolicy.RETRY
+
+        step = cls(
+            step_id     = ms.step_id,
+            step_type   = ms.step_type,
+            tool_name   = ms.tool_name,
+            tool_args   = dict(ms.tool_args or {}),
+            prompt_hint = getattr(ms, "prompt_hint", None),
+            depends_on  = list(ms.depends_on or []),
+            retry_count = ms.retry_count,
+            max_retries = ms.max_retries,
+            timeout_s   = getattr(ms, "timeout_s", 20.0),
+            on_failure  = failure_pol,
+            output_key  = ms.output_key,
+            input_from  = getattr(ms, "input_from", None),
+        )
+        step.is_consequential = getattr(ms, "is_consequential", False)
+        step.idempotency_key = getattr(ms, "idempotency_key", None)
+        return step
+
 
 # ── ExecutionPlan ─────────────────────────────────────────────────────────────
 
@@ -105,9 +159,10 @@ class ExecutionPlan:
     """
 
     plan_id:               str
-    intent:                "IntentResult"
-    strategy:              PlanStrategy
     steps:                 List[PlanStep]
+    intent:                Optional[Any]       = None
+    strategy:              PlanStrategy        = PlanStrategy.DIRECT_TOOL
+    objective:             Optional[str]       = None
     priority:              TaskPriority        = TaskPriority.NORMAL
     timeout_s:             float               = 60.0
     cancellable:           bool                = True
@@ -118,6 +173,7 @@ class ExecutionPlan:
     parent_plan_id:        Optional[str]       = None   # sub-plan linkage
     created_at:            datetime            = field(default_factory=datetime.utcnow)
     max_replans:           int                 = 2
+    mission_id:            Optional[str]       = None   # linkage to canonical Mission
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -133,6 +189,80 @@ class ExecutionPlan:
 
     def all_step_ids(self) -> set[str]:
         return {s.step_id for s in self.steps}
+
+    def to_mission(self) -> Any:
+        """
+        Compile this ExecutionPlan directly into a canonical core.missions.Mission.
+        Authoritative representation for disk persistence, recovery, and mobile sync.
+        """
+        from jarvis.core.missions import Mission, MissionStatus
+        from jarvis.reasoning.intent import IntentCategory
+        mid = self.mission_id or (f"msn_{self.plan_id}" if not self.plan_id.startswith("msn_") else self.plan_id)
+        mission_steps = [s.to_mission_step() for s in self.steps]
+
+        obj = self.objective or (self.intent.raw_text if hasattr(self.intent, "raw_text") else "Autonomous Mission")
+        cat = getattr(self.intent, "intent", IntentCategory.AUTOMATION) if self.intent else IntentCategory.AUTOMATION
+
+        return Mission(
+            mission_id      = mid,
+            objective       = obj,
+            intent_category = cat,
+            priority        = self.priority,
+            status          = MissionStatus.PENDING,
+            steps           = mission_steps,
+            context         = {
+                "plan_id":               self.plan_id,
+                "strategy":              self.strategy.value if hasattr(self.strategy, "value") else str(self.strategy),
+                "timeout_s":             self.timeout_s,
+                "cancellable":           self.cancellable,
+                "interruptible":         self.interruptible,
+                "requires_confirmation": self.requires_confirmation,
+                "confirmation_message":  self.confirmation_message,
+                "parent_plan_id":        self.parent_plan_id,
+            },
+            created_at      = self.created_at.timestamp() if hasattr(self.created_at, "timestamp") else time.time(),
+            updated_at      = time.time(),
+            metadata        = {
+                "max_replans": self.max_replans,
+            },
+        )
+
+    @classmethod
+    def from_mission(cls, mission: Any, intent: Optional["IntentResult"] = None) -> "ExecutionPlan":
+        """
+        Translate a canonical core.missions.Mission into an ExecutionPlan facade.
+        """
+        from jarvis.reasoning.intent import IntentCategory, IntentResult
+        from jarvis.core.missions import Mission
+        ctx = mission.context or {}
+        strat_str = ctx.get("strategy", PlanStrategy.DIRECT_TOOL.value)
+        try:
+            strategy = PlanStrategy(strat_str)
+        except Exception:
+            strategy = PlanStrategy.DIRECT_TOOL
+
+        if intent is None:
+            cat = mission.intent_category if hasattr(mission, "intent_category") else IntentCategory.AUTOMATION
+            intent = IntentResult(intent=cat, raw_text=mission.objective, confidence=1.0)
+
+        steps = [PlanStep.from_mission_step(s) for s in mission.steps]
+        plan_id = ctx.get("plan_id", mission.mission_id)
+
+        return cls(
+            plan_id               = plan_id,
+            intent                = intent,
+            strategy              = strategy,
+            steps                 = steps,
+            priority              = mission.priority if hasattr(mission, "priority") else TaskPriority.NORMAL,
+            timeout_s             = float(ctx.get("timeout_s", 60.0)),
+            cancellable           = bool(ctx.get("cancellable", True)),
+            interruptible         = bool(ctx.get("interruptible", True)),
+            requires_confirmation = bool(ctx.get("requires_confirmation", False)),
+            confirmation_message  = ctx.get("confirmation_message"),
+            parent_plan_id        = ctx.get("parent_plan_id"),
+            max_replans           = int(mission.metadata.get("max_replans", 2)),
+            mission_id            = mission.mission_id,
+        )
 
 
 # ── TaskPlanner ───────────────────────────────────────────────────────────────

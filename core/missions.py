@@ -42,43 +42,102 @@ class MissionStatus(str, Enum):
     CANCELLED = "CANCELLED"
 
 
+class StepFailurePolicy(str, Enum):
+    RETRY   = "RETRY"
+    SKIP    = "SKIP"
+    ABORT   = "ABORT"
+    REPLAN  = "REPLAN"
+
+
+class StepExecutionClass(str, Enum):
+    READ_ONLY             = "READ_ONLY"
+    SAFE_RETRY            = "SAFE_RETRY"
+    IDEMPOTENT            = "IDEMPOTENT"
+    CONSEQUENT            = "CONSEQUENT"
+    UNKNOWN_SIDE_EFFECT   = "UNKNOWN_SIDE_EFFECT"
+
+
 # ── Mission Step Dataclass ────────────────────────────────────────────────────
 
 @dataclass
 class MissionStep:
-    step_id:      str
-    title:        str
-    step_type:    StepType
-    tool_name:    Optional[str]        = None
-    tool_args:    Dict[str, Any]       = field(default_factory=dict)
-    depends_on:   List[str]            = field(default_factory=list)
-    status:       MissionStatus        = MissionStatus.PENDING
-    result:       Optional[ToolResult] = None
-    retry_count:  int                  = 0
-    max_retries:  int                  = 3
-    error:        Optional[str]        = None
-    started_at:   Optional[float]      = None
-    completed_at: Optional[float]      = None
-    output_key:   Optional[str]        = None
+    step_id:            str
+    title:              str
+    step_type:          StepType
+    tool_name:          Optional[str]        = None
+    tool_args:          Dict[str, Any]       = field(default_factory=dict)
+    prompt_hint:        Optional[str]        = None
+    depends_on:         List[str]            = field(default_factory=list)
+    status:             MissionStatus        = MissionStatus.PENDING
+    result:             Optional[ToolResult] = None
+    retry_count:        int                  = 0
+    max_retries:        int                  = 3
+    timeout_s:          float                = 30.0
+    on_failure:         StepFailurePolicy    = StepFailurePolicy.RETRY
+    error:              Optional[str]        = None
+    started_at:         Optional[float]      = None
+    completed_at:       Optional[float]      = None
+    output_key:         Optional[str]        = None
+    input_from:         Optional[str]        = None
+    idempotency_key:    Optional[str]        = None
+    is_consequential:   bool                 = False
+    execution_class:    StepExecutionClass   = StepExecutionClass.READ_ONLY
+    artifact_ref:       Optional[str]        = None
+
+    def classify_execution(self) -> StepExecutionClass:
+        """
+        Classifies step execution safety:
+        - READ_ONLY: Read-only observation, zero system state modification.
+        - SAFE_RETRY: Idempotent and safe to retry without external side-effects.
+        - IDEMPOTENT: Explicitly guarded by an idempotency_key.
+        - CONSEQUENT: State-altering operation causing side-effects.
+        - UNKNOWN_SIDE_EFFECT: Unclassified tool or ambiguous external action.
+        """
+        if self.step_type in (StepType.MEMORY_READ, StepType.BRANCH):
+            return StepExecutionClass.READ_ONLY
+        if self.step_type == StepType.LLM_CALL:
+            return StepExecutionClass.SAFE_RETRY
+        if self.idempotency_key:
+            return StepExecutionClass.IDEMPOTENT
+        if self.is_consequential:
+            return StepExecutionClass.CONSEQUENT
+        read_only_tools = {
+            "read_file", "find_files", "list_directory", "take_screenshot",
+            "get_system_metrics", "get_battery_status", "ping_device"
+        }
+        if self.tool_name in read_only_tools:
+            return StepExecutionClass.READ_ONLY
+        return StepExecutionClass.CONSEQUENT if self.is_consequential else StepExecutionClass.UNKNOWN_SIDE_EFFECT
 
     def is_ready(self, completed_step_ids: set[str]) -> bool:
         return all(dep in completed_step_ids for dep in self.depends_on)
 
+    def can_retry(self) -> bool:
+        return self.retry_count < self.max_retries
+
     def to_dict(self) -> Dict[str, Any]:
         data = {
-            "step_id":      self.step_id,
-            "title":        self.title,
-            "step_type":    self.step_type.value if isinstance(self.step_type, StepType) else str(self.step_type),
-            "tool_name":    self.tool_name,
-            "tool_args":    self.tool_args,
-            "depends_on":   self.depends_on,
-            "status":       self.status.value if isinstance(self.status, MissionStatus) else str(self.status),
-            "retry_count":  self.retry_count,
-            "max_retries":  self.max_retries,
-            "error":        self.error,
-            "started_at":   self.started_at,
-            "completed_at": self.completed_at,
-            "output_key":   self.output_key,
+            "step_id":          self.step_id,
+            "title":            self.title,
+            "step_type":        getattr(self.step_type, 'value', None) or str(self.step_type).split('.')[-1],
+            "tool_name":        self.tool_name,
+            "tool_args":        self.tool_args,
+            "prompt_hint":      self.prompt_hint,
+            "depends_on":       self.depends_on,
+            "status":           getattr(self.status, 'value', None) or str(self.status).split('.')[-1],
+            "retry_count":      self.retry_count,
+            "max_retries":      self.max_retries,
+            "timeout_s":        self.timeout_s,
+            "on_failure":       getattr(self.on_failure, 'value', None) or str(self.on_failure).split('.')[-1],
+            "error":            self.error,
+            "started_at":       self.started_at,
+            "completed_at":     self.completed_at,
+            "output_key":       self.output_key,
+            "input_from":       self.input_from,
+            "idempotency_key":  self.idempotency_key,
+            "is_consequential": self.is_consequential,
+            "execution_class":  getattr(self.execution_class, 'value', None) or str(self.execution_class).split('.')[-1],
+            "artifact_ref":     self.artifact_ref,
         }
         if self.result:
             data["result"] = {
@@ -119,22 +178,93 @@ class MissionStep:
             except ValueError:
                 status = MissionStatus.PENDING
 
+        on_failure = data.get("on_failure", "RETRY")
+        if isinstance(on_failure, str):
+            try:
+                on_failure = StepFailurePolicy(on_failure)
+            except ValueError:
+                on_failure = StepFailurePolicy.RETRY
+
+        exec_class_str = data.get("execution_class", "READ_ONLY")
+        try:
+            exec_class = StepExecutionClass(exec_class_str)
+        except Exception:
+            exec_class = StepExecutionClass.READ_ONLY
+
         return cls(
-            step_id      = data["step_id"],
-            title        = data.get("title", data["step_id"]),
-            step_type    = step_type,
-            tool_name    = data.get("tool_name"),
-            tool_args    = data.get("tool_args", {}),
-            depends_on   = data.get("depends_on", []),
-            status       = status,
-            result       = res,
-            retry_count  = data.get("retry_count", 0),
-            max_retries  = data.get("max_retries", 3),
-            error        = data.get("error"),
-            started_at   = data.get("started_at"),
-            completed_at = data.get("completed_at"),
-            output_key   = data.get("output_key"),
+            step_id          = data["step_id"],
+            title            = data.get("title", data["step_id"]),
+            step_type        = step_type,
+            tool_name        = data.get("tool_name"),
+            tool_args        = data.get("tool_args", {}),
+            prompt_hint      = data.get("prompt_hint"),
+            depends_on       = data.get("depends_on", []),
+            status           = status,
+            result           = res,
+            retry_count      = data.get("retry_count", 0),
+            max_retries      = data.get("max_retries", 3),
+            timeout_s        = float(data.get("timeout_s", 30.0)),
+            on_failure       = on_failure,
+            error            = data.get("error"),
+            started_at       = data.get("started_at"),
+            completed_at     = data.get("completed_at"),
+            output_key       = data.get("output_key"),
+            input_from       = data.get("input_from"),
+            idempotency_key  = data.get("idempotency_key"),
+            is_consequential = bool(data.get("is_consequential", False)),
+            execution_class  = exec_class,
+            artifact_ref     = data.get("artifact_ref"),
         )
+
+
+# ── Mission DAG ───────────────────────────────────────────────────────────────
+
+class MissionDAG:
+    """
+    DAG helper for inspecting and navigating a Mission's dependency graph.
+    """
+
+    def __init__(self, steps: List[MissionStep]) -> None:
+        self.steps = steps
+        self._by_id: Dict[str, MissionStep] = {s.step_id: s for s in steps}
+
+    def get_step(self, step_id: str) -> Optional[MissionStep]:
+        return self._by_id.get(step_id)
+
+    def ready_steps(self, completed_or_skipped: set[str]) -> List[MissionStep]:
+        ready = []
+        for s in self.steps:
+            if s.step_id not in completed_or_skipped and s.status == MissionStatus.PENDING:
+                if s.is_ready(completed_or_skipped):
+                    ready.append(s)
+        return ready
+
+    def all_step_ids(self) -> set[str]:
+        return set(self._by_id.keys())
+
+    def validate_acyclic(self) -> bool:
+        visited: set[str] = set()
+        rec_stack: set[str] = set()
+
+        def _has_cycle(curr: str) -> bool:
+            visited.add(curr)
+            rec_stack.add(curr)
+            step = self._by_id.get(curr)
+            if step:
+                for dep in step.depends_on:
+                    if dep not in visited:
+                        if _has_cycle(dep):
+                            return True
+                    elif dep in rec_stack:
+                        return True
+            rec_stack.remove(curr)
+            return False
+
+        for sid in self._by_id:
+            if sid not in visited:
+                if _has_cycle(sid):
+                    return False
+        return True
 
 
 # ── Mission Dataclass ─────────────────────────────────────────────────────────
@@ -151,20 +281,32 @@ class Mission:
     created_at:      float               = field(default_factory=time.time)
     updated_at:      float               = field(default_factory=time.time)
     resumed_at:      Optional[float]     = None
+    completed_at:    Optional[float]     = None
     metadata:        Dict[str, Any]      = field(default_factory=dict)
+
+    @property
+    def dag(self) -> MissionDAG:
+        return MissionDAG(self.steps)
+
+    def step_by_id(self, step_id: str) -> Optional[MissionStep]:
+        return next((s for s in self.steps if s.step_id == step_id), None)
+
+    def ready_steps(self, completed_or_skipped: set[str]) -> List[MissionStep]:
+        return self.dag.ready_steps(completed_or_skipped)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "mission_id":      self.mission_id,
             "objective":       self.objective,
-            "intent_category": self.intent_category.value if isinstance(self.intent_category, IntentCategory) else str(self.intent_category),
-            "priority":        self.priority.value if isinstance(self.priority, TaskPriority) else int(self.priority),
-            "status":          self.status.value if isinstance(self.status, MissionStatus) else str(self.status),
+            "intent_category": getattr(self.intent_category, 'value', None) or str(self.intent_category).split('.')[-1],
+            "priority":        getattr(self.priority, 'value', None) or int(self.priority),
+            "status":          getattr(self.status, 'value', None) or str(self.status).split('.')[-1],
             "steps":           [s.to_dict() for s in self.steps],
             "context":         self.context,
             "created_at":      self.created_at,
             "updated_at":      self.updated_at,
             "resumed_at":      self.resumed_at,
+            "completed_at":    self.completed_at,
             "metadata":        self.metadata,
         }
 
@@ -204,6 +346,7 @@ class Mission:
             created_at      = data.get("created_at", time.time()),
             updated_at      = data.get("updated_at", time.time()),
             resumed_at      = data.get("resumed_at"),
+            completed_at    = data.get("completed_at"),
             metadata        = data.get("metadata", {}),
         )
 
@@ -233,53 +376,69 @@ class MissionStore:
     def storage_dir(self) -> Path:
         return self._dir
 
+    # ── Internal non-locking helpers (caller MUST hold _lock) ────────────────
+
+    async def _save_unlocked(self, mission: Mission) -> None:
+        """Saves a mission to disk WITHOUT acquiring _lock. Caller must hold the lock."""
+        mission.updated_at = time.time()
+        self._cache[mission.mission_id] = copy.deepcopy(mission)
+        filepath = self._dir / f"{mission.mission_id}.json"
+
+        data_str = json.dumps(mission.to_dict(), indent=2)
+
+        def _sync_atomic_write():
+            fd, tmp_path = tempfile.mkstemp(dir=self._dir, prefix="tmp_msn_", suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(data_str)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, filepath)
+
+        await asyncio.to_thread(_sync_atomic_write)
+        logger.debug(f"Saved mission {mission.mission_id} ({mission.status.value})")
+
+    def _load_from_cache_unlocked(self, mission_id: str) -> Optional[Mission]:
+        """Returns a deep copy from cache WITHOUT acquiring _lock. Caller must hold the lock."""
+        if mission_id in self._cache:
+            return copy.deepcopy(self._cache[mission_id])
+        return None
+
+    async def _load_unlocked(self, mission_id: str) -> Optional[Mission]:
+        """Loads a mission from cache or disk WITHOUT acquiring _lock. Caller must hold the lock."""
+        if mission_id in self._cache:
+            return copy.deepcopy(self._cache[mission_id])
+
+        filepath = self._dir / f"{mission_id}.json"
+        if not filepath.exists():
+            return None
+
+        def _sync_read():
+            with open(filepath, "r", encoding="utf-8") as f:
+                return json.load(f)
+
+        try:
+            data = await asyncio.to_thread(_sync_read)
+            mission = Mission.from_dict(data)
+            self._cache[mission_id] = copy.deepcopy(mission)
+            return mission
+        except Exception as exc:
+            logger.error(f"Failed to load mission {mission_id}: {exc}")
+            return None
+
+    # ── Public API ────────────────────────────────────────────────────────────
+
     async def save(self, mission: Mission) -> None:
         """
         Atomically saves a mission to disk using a temporary file and atomic replace.
         Updates cache and timestamps.
         """
         async with self._lock:
-            mission.updated_at = time.time()
-            self._cache[mission.mission_id] = copy.deepcopy(mission)
-            filepath = self._dir / f"{mission.mission_id}.json"
-
-            data_str = json.dumps(mission.to_dict(), indent=2)
-
-            def _sync_atomic_write():
-                # Write to temp file in same directory for atomic replace
-                fd, tmp_path = tempfile.mkstemp(dir=self._dir, prefix="tmp_msn_", suffix=".json")
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(data_str)
-                    f.flush()
-                    os.fsync(f.fileno())
-                # Atomic replace
-                os.replace(tmp_path, filepath)
-
-            await asyncio.to_thread(_sync_atomic_write)
-            logger.debug(f"Saved mission {mission.mission_id} ({mission.status.value})")
+            await self._save_unlocked(mission)
 
     async def load(self, mission_id: str) -> Optional[Mission]:
         """Loads a mission from cache or disk."""
         async with self._lock:
-            if mission_id in self._cache:
-                return copy.deepcopy(self._cache[mission_id])
-
-            filepath = self._dir / f"{mission_id}.json"
-            if not filepath.exists():
-                return None
-
-            def _sync_read():
-                with open(filepath, "r", encoding="utf-8") as f:
-                    return json.load(f)
-
-            try:
-                data = await asyncio.to_thread(_sync_read)
-                mission = Mission.from_dict(data)
-                self._cache[mission_id] = copy.deepcopy(mission)
-                return mission
-            except Exception as exc:
-                logger.error(f"Failed to load mission {mission_id}: {exc}")
-                return None
+            return await self._load_unlocked(mission_id)
 
     async def list_active(self) -> List[Mission]:
         """Lists all missions in non-terminal states (PENDING, RUNNING, PAUSED, BLOCKED)."""
@@ -319,7 +478,14 @@ class MissionStore:
     async def recover_on_startup(self) -> List[Mission]:
         """
         Inspects the store for interrupted missions (RUNNING, BLOCKED)
-        and marks them ready for resumption.
+        and evaluates each mission and its steps for safe resumption.
+
+        Safety & Idempotency Rules:
+        - If a step was left in RUNNING when the process crashed:
+          - If the step is marked is_consequential=True, it cannot be safely retried blindly:
+            mark the step BLOCKED (requiring user/operator confirmation) and mission BLOCKED.
+          - If safe (read-only/idempotent), reset the step to PENDING so it resumes cleanly.
+        - Preserves pending confirmations and recovers them durably.
         """
         active = await self.list_active()
         recovered = []
@@ -328,10 +494,93 @@ class MissionStore:
             if m.status in (MissionStatus.RUNNING, MissionStatus.BLOCKED):
                 m.resumed_at = now
                 m.metadata["recovered_from_reboot"] = True
+                # Step-level audit
+                has_ambiguous_consequential_step = False
+                for step in m.steps:
+                    if step.status == MissionStatus.RUNNING:
+                        e_class = step.classify_execution()
+                        if e_class in (StepExecutionClass.CONSEQUENT, StepExecutionClass.UNKNOWN_SIDE_EFFECT) or step.is_consequential:
+                            # External side-effect might have occurred! Mark blocked
+                            step.status = MissionStatus.BLOCKED
+                            step.error = f"Interrupted during execution ({e_class.value}); side-effect ambiguous"
+                            has_ambiguous_consequential_step = True
+                            logger.warning(
+                                f"[missions] Step {step.step_id} in mission {m.mission_id} was RUNNING and {e_class.value}. "
+                                f"Marked BLOCKED for operator verification."
+                            )
+                        else:
+                            # Safe read-only / idempotent operation; reset to PENDING for clean retry
+                            step.status = MissionStatus.PENDING
+                            logger.info(
+                                f"[missions] Step {step.step_id} in mission {m.mission_id} was RUNNING but {e_class.value}. "
+                                f"Reset to PENDING for resumption."
+                            )
+
+                if has_ambiguous_consequential_step:
+                    m.status = MissionStatus.BLOCKED
+
                 await self.save(m)
                 recovered.append(m)
-                logger.info(f"Recovered mission {m.mission_id} ('{m.objective}') from restart.")
+                logger.info(f"Recovered mission {m.mission_id} ('{m.objective}') from restart with status {m.status.value}.")
         return recovered
+
+    async def claim_step(self, mission_id: str, step_id: str) -> bool:
+        """
+        Atomically transition a step from PENDING to RUNNING under the store lock.
+        Returns True if claimed successfully, False if already claimed or not ready.
+        Guarantees that two concurrent workers cannot both claim the same step.
+        """
+        async with self._lock:
+            mission = await self._load_unlocked(mission_id)
+            if not mission:
+                return False
+            step = mission.step_by_id(step_id)
+            if not step or step.status != MissionStatus.PENDING:
+                return False
+
+            step.status = MissionStatus.RUNNING
+            step.started_at = time.time()
+            if mission.status == MissionStatus.PENDING:
+                mission.status = MissionStatus.RUNNING
+            await self._save_unlocked(mission)
+            return True
+
+    async def save_artifact(self, mission_id: str, artifact_name: str, data: Any) -> str:
+        """
+        Saves large tool output or artifact out-of-band under data/missions/artifacts/{mission_id}_{name}.json
+        Returns the relative artifact reference string.
+        """
+        art_dir = self._dir / "artifacts"
+        art_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"{mission_id}_{artifact_name}.json"
+        filepath = art_dir / filename
+        data_str = json.dumps(data)
+
+        def _sync_write_art():
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(data_str)
+
+        await asyncio.to_thread(_sync_write_art)
+        return f"artifacts/{filename}"
+
+    async def load_artifact(self, artifact_ref: str) -> Optional[Any]:
+        """Loads out-of-band artifact data by reference."""
+        filepath = self._dir / artifact_ref
+        if not filepath.exists():
+            return None
+
+        def _sync_read_art():
+            with open(filepath, "r", encoding="utf-8") as f:
+                content = f.read()
+                try:
+                    return json.loads(content)
+                except Exception:
+                    return content
+
+        try:
+            return await asyncio.to_thread(_sync_read_art)
+        except Exception:
+            return None
 
     async def delete(self, mission_id: str) -> bool:
         """Removes a mission from cache and disk."""

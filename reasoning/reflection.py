@@ -229,7 +229,10 @@ class ReflectionEngine:
         signal worth remembering (avoids polluting memory with noise).
         """
         learnings: List[str] = []
-        intent_name = plan.intent.intent.value.lower()
+        if getattr(plan, "intent", None) and hasattr(plan.intent, "intent"):
+            intent_name = plan.intent.intent.value.lower()
+        else:
+            intent_name = "general"
 
         if result.status == ExecutionStatus.FAILED and result.error:
             failing_tool = self._tool_from_failed_step(plan, result.failed_step_id)

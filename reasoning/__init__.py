@@ -121,22 +121,32 @@ class ReasoningEngine:
         tool_call:            Optional[ToolCallable]     = None,
         confirm:              Optional[ConfirmCallable]  = None,
         max_background_tasks: int                        = 2,
+        mission_store:        Optional[Any]              = None,
     ) -> None:
         self._memory   = memory
         self._bus      = bus
         self._policy   = policy or ReasoningPolicy()
         self._llm_call = llm_call
 
+        if mission_store is None:
+            try:
+                from jarvis.core.missions import mission_store as default_store
+                mission_store = default_store
+            except Exception:
+                mission_store = None
+        self._mission_store = mission_store
+
         self._intent_classifier = IntentClassifier(
             bus=bus, llm_call=self._adapt_intent_llm(llm_call),
         )
         self._planner = TaskPlanner(memory=memory, policy=self._policy, bus=bus)
         self._executor = PlanExecutor(
-            memory    = memory,
-            llm_call  = self._adapt_executor_llm(llm_call),
-            tool_call = tool_call,
-            confirm   = confirm,
-            bus       = bus,
+            memory        = memory,
+            llm_call      = self._adapt_executor_llm(llm_call),
+            tool_call     = tool_call,
+            confirm       = confirm,
+            bus           = bus,
+            mission_store = mission_store,
         )
         self._reflection = ReflectionEngine(
             memory      = memory,
