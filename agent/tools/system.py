@@ -458,3 +458,267 @@ async def take_screenshot(filename: str = "screenshot") -> ToolResult:
         data=f"Screenshot saved to {path}.",
         images=images,
     )
+
+
+# ── Read-Only Perception & Window Topology Tools ──────────────────────────────
+
+@tool(
+    name        = "list_windows",
+    description = (
+        "Enumerate visible top-level desktop windows. "
+        "Returns HWND, process name, window title, and screen bounding box. "
+        "Purely observational (READ_ONLY)."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "filter_title": {
+                "type": "string",
+                "description": "Optional title substring to filter results.",
+            },
+            "filter_process": {
+                "type": "string",
+                "description": "Optional process name substring (e.g. 'chrome', 'code').",
+            },
+        },
+        "required": [],
+    },
+    category    = "perception",
+)
+async def list_windows(filter_title: str = "", filter_process: str = "") -> ToolResult:
+    from jarvis.runtime.window_manager import WindowManager
+    wm = WindowManager()
+    loop = asyncio.get_running_loop()
+
+    def _collect():
+        wins = wm.enumerate_windows(include_cloaked=False)
+        if filter_title:
+            wins = [w for w in wins if filter_title.lower() in w.title.lower()]
+        if filter_process:
+            wins = [w for w in wins if filter_process.lower() in w.process_name.lower()]
+
+        lines = [f"Discovered {len(wins)} visible desktop window(s):"]
+        for w in wins[:20]:
+            lines.append(
+                f"- [HWND {w.hwnd}] {w.process_name} (PID {w.pid}) | Title: \"{w.title}\" | "
+                f"Bounds: {w.bounds.width}x{w.bounds.height} at ({w.bounds.left},{w.bounds.top})"
+            )
+        return "\n".join(lines), [w.to_dict() for w in wins]
+
+    data, raw_wins = await loop.run_in_executor(None, _collect)
+    return ToolResult(status=ToolStatus.SUCCESS, data=data, metadata={"windows": raw_wins, "count": len(raw_wins)})
+
+
+@tool(
+    name        = "get_focused_window",
+    description = (
+        "Get metadata about the window currently in the foreground. "
+        "Returns HWND, owning process, title, dimensions, and responsive state. "
+        "Purely observational (READ_ONLY)."
+    ),
+    parameters  = {"type": "object", "properties": {}, "required": []},
+    category    = "perception",
+)
+async def get_focused_window() -> ToolResult:
+    from jarvis.runtime.window_manager import WindowManager
+    wm = WindowManager()
+    hwnd = wm.get_foreground_hwnd()
+    if not hwnd:
+        return ToolResult(status=ToolStatus.SUCCESS, data="No window currently in foreground.")
+
+    info = wm.get_window_info(hwnd)
+    if not info:
+        return ToolResult(status=ToolStatus.SUCCESS, data=f"Foreground window HWND {hwnd} could not be inspected.")
+
+    data = (
+        f"Foreground Window:\n"
+        f"- Process: {info.process_name} (PID {info.pid})\n"
+        f"- HWND: {info.hwnd}\n"
+        f"- Title: \"{info.title}\"\n"
+        f"- Class: {info.class_name}\n"
+        f"- Geometry: {info.bounds.width}x{info.bounds.height} at ({info.bounds.left}, {info.bounds.top})\n"
+        f"- Monitor: Display #{info.monitor_index}\n"
+        f"- Responsive: {info.is_responsive}"
+    )
+    return ToolResult(status=ToolStatus.SUCCESS, data=data, metadata=info.to_dict())
+
+
+@tool(
+    name        = "get_monitor_info",
+    description = (
+        "Enumerate physical display monitors, virtual desktop bounds, DPI scaling, and work areas. "
+        "Purely observational (READ_ONLY)."
+    ),
+    parameters  = {"type": "object", "properties": {}, "required": []},
+    category    = "perception",
+)
+async def get_monitor_info() -> ToolResult:
+    from jarvis.runtime.display_manager import DisplayManager
+    dm = DisplayManager()
+    monitors = dm.enumerate_monitors()
+    v_bounds = dm.get_virtual_screen_bounds()
+
+    lines = [f"Virtual Screen Geometry: {v_bounds.width}x{v_bounds.height} at ({v_bounds.left}, {v_bounds.top})\nMonitors:"]
+    for m in monitors:
+        lines.append(
+            f"- Monitor #{m.index} [{m.device_name}] (Primary={m.is_primary})\n"
+            f"  Resolution: {m.bounds.width}x{m.bounds.height} | Work Area: {m.work_area.width}x{m.work_area.height}\n"
+            f"  DPI: {m.dpi_x}x{m.dpi_y} (Scale: {m.scale_factor * 100:.0f}%)"
+        )
+    return ToolResult(
+        status=ToolStatus.SUCCESS,
+        data="\n".join(lines),
+        metadata={
+            "virtual_screen": v_bounds.to_dict() if hasattr(v_bounds, "to_dict") else {"width": v_bounds.width, "height": v_bounds.height},
+            "monitors": [m.to_dict() for m in monitors],
+            "count": len(monitors),
+        },
+    )
+
+
+@tool(
+    name        = "inspect_window_controls",
+    description = (
+        "Extract semantic UI Automation controls (buttons, inputs, tabs, text) for a given window HWND. "
+        "Bounded depth, timeout-safe, and purely observational (READ_ONLY)."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "hwnd": {
+                "type": "integer",
+                "description": "Native window handle (HWND) to inspect. If 0 or omitted, uses foreground window.",
+            },
+            "max_depth": {
+                "type": "integer",
+                "description": "Maximum tree depth to inspect (default 3, max 5).",
+            },
+        },
+        "required": [],
+    },
+    category    = "perception",
+)
+async def inspect_window_controls(hwnd: int = 0, max_depth: int = 3) -> ToolResult:
+    from jarvis.runtime.window_manager import WindowManager
+    from jarvis.agent.perception.uia_inspector import UIAInspector
+
+    wm = WindowManager()
+    target_hwnd = hwnd if hwnd > 0 else wm.get_foreground_hwnd()
+    if not target_hwnd:
+        return ToolResult(status=ToolStatus.FAILURE, data="No target window specified and no foreground window found.")
+
+    inspector = UIAInspector()
+    loop = asyncio.get_running_loop()
+    nodes = await loop.run_in_executor(None, inspector.inspect_hwnd_tree, target_hwnd, min(max_depth, 5))
+
+    if not nodes:
+        return ToolResult(status=ToolStatus.SUCCESS, data=f"No UIA controls discovered under HWND {target_hwnd}.")
+
+    lines = [f"Discovered {len(nodes)} control(s) under HWND {target_hwnd}:"]
+    for n in nodes[:25]:
+        name_str = f" \"{n.name}\"" if n.name else ""
+        auto_str = f" (ID: {n.automation_id})" if n.automation_id else ""
+        lines.append(f"- [{n.control_type}]{name_str}{auto_str} | Patterns: {', '.join(n.supported_patterns) or 'None'}")
+
+    return ToolResult(status=ToolStatus.SUCCESS, data="\n".join(lines), metadata={"count": len(nodes)})
+
+
+@tool(
+    name        = "find_ui_target",
+    description = (
+        "Search for a specific semantic UI element (e.g. 'Save button', 'Search edit') across visible windows. "
+        "Returns target identity, bounding coordinates, confidence score, and staleness status. "
+        "Purely observational (READ_ONLY)."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "target_name": {
+                "type": "string",
+                "description": "Name, label, or automation ID of the element to find.",
+            },
+            "app_name_or_title": {
+                "type": "string",
+                "description": "Optional application or window title substring to restrict search.",
+            },
+            "control_type": {
+                "type": "string",
+                "description": "Optional control type (e.g. 'Button', 'Edit', 'MenuItem').",
+            },
+        },
+        "required": ["target_name"],
+    },
+    category    = "perception",
+)
+async def find_ui_target(target_name: str, app_name_or_title: str = "", control_type: str = "") -> ToolResult:
+    from jarvis.agent.perception.target_resolver import TargetResolver
+    resolver = TargetResolver()
+    loop = asyncio.get_running_loop()
+
+    res = await loop.run_in_executor(
+        None,
+        resolver.resolve_target,
+        target_name,
+        app_name_or_title or None,
+        control_type or None,
+    )
+
+    if res.is_ambiguous:
+        lines = [f"Ambiguous target query: {res.ambiguity_reason}\nCandidates:"]
+        for c in res.candidates:
+            lines.append(f"- [{c.control_type}] \"{c.name}\" (Confidence: {c.confidence:.2f}) in {c.app_name}")
+        return ToolResult(status=ToolStatus.SUCCESS, data="\n".join(lines))
+
+    if not res.best_target:
+        return ToolResult(status=ToolStatus.SUCCESS, data=res.ambiguity_reason or f"No target found matching '{target_name}'.")
+
+    target = res.best_target
+    staleness = resolver.validate_staleness(target)
+    stale_text = "STALE" if staleness.is_stale else "FRESH"
+
+    data = (
+        f"Found Target [{target.control_type}] \"{target.name}\":\n"
+        f"- Target ID: {target.target_id}\n"
+        f"- Application: {target.app_name} (HWND {target.hwnd})\n"
+        f"- AutomationId: {target.automation_id or 'N/A'}\n"
+        f"- Bounding Box: {target.bounding_box[2]}x{target.bounding_box[3]} at ({target.bounding_box[0]}, {target.bounding_box[1]})\n"
+        f"- Supported Patterns: {', '.join(target.supported_patterns) or 'None'}\n"
+        f"- Confidence: {target.confidence:.2f}\n"
+        f"- Status: {stale_text}"
+    )
+    return ToolResult(status=ToolStatus.SUCCESS, data=data, metadata=target.to_dict())
+
+
+@tool(
+    name        = "get_screen_context",
+    description = (
+        "Generate a structured screen context summary for 'What am I looking at?'. "
+        "Includes active window, monitor dimensions, primary interactive controls, and total windows. "
+        "Purely observational (READ_ONLY)."
+    ),
+    parameters  = {
+        "type": "object",
+        "properties": {
+            "include_image": {
+                "type": "boolean",
+                "description": "If true, captures a visual snapshot cropped to the active window.",
+            },
+        },
+        "required": [],
+    },
+    category    = "perception",
+)
+async def get_screen_context(include_image: bool = False) -> ToolResult:
+    from jarvis.agent.perception.screen_context import ScreenContextSynthesizer
+    synth = ScreenContextSynthesizer()
+    loop = asyncio.get_running_loop()
+
+    ctx, img = await loop.run_in_executor(None, synth.capture_context, include_image)
+    images = [img] if img else None
+
+    return ToolResult(
+        status=ToolStatus.SUCCESS,
+        data=ctx.summary_text,
+        images=images,
+        metadata=ctx.to_dict(),
+    )

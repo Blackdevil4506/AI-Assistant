@@ -666,6 +666,19 @@ def _resolve_system(text: str, ents: Dict) -> tuple[Optional[str], Dict]:
         return "launch_app", {"app_name": ents.get("app_name", "")}
     if any(w in text for w in ("close", "exit", "quit")):
         return "kill_process", {"identifier": ents.get("app_name", "")}
+    if "what am i looking at" in text or "what is on my screen" in text:
+        return "get_screen_context", {"include_image": False}
+    if any(w in text for w in ("focused window", "active window", "current window")):
+        return "get_focused_window", {}
+    if any(w in text for w in ("list windows", "open windows", "visible windows", "what windows", "what applications are open")):
+        return "list_windows", {}
+    if any(w in text for w in ("monitors", "displays", "screen resolution")):
+        return "get_monitor_info", {}
+    if any(w in text for w in ("inspect controls", "visible controls", "inspect window")):
+        return "inspect_window_controls", {}
+    if any(w in text for w in ("find button", "find control", "find element", "locate button")):
+        target = ents.get("target_name") or text.replace("find", "").replace("button", "").strip()
+        return "find_ui_target", {"target_name": target}
     if "volume" in text:
         level = _extract_number(text, default=50)
         return "set_volume", {"level": level}
