@@ -11,11 +11,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
-from jarvis.memory.types import LayerName, MemoryChunk
+from jarvis.memory.types import LayerName, MemoryChunk, MAX_EPISODIC_JSON_ENTRIES
 
 logger = logging.getLogger(__name__)
 
-_MAX_EPISODES = 500
+_MAX_EPISODES = MAX_EPISODIC_JSON_ENTRIES
 
 
 class EpisodicMemory:
@@ -45,6 +45,10 @@ class EpisodicMemory:
         if len(self._episodes) > _MAX_EPISODES:
             self._episodes = self._episodes[-_MAX_EPISODES:]
         self._save()
+
+    def get_recent_episodes(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """Return the most recent N episodic turn entries."""
+        return self._episodes[-limit:]
 
     # ── Read ──────────────────────────────────────────────────────────────────
 
