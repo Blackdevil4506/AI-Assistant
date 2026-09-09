@@ -9,3 +9,4 @@ from jarvis.agent.tools import memory
 from jarvis.agent.tools import browser
 from jarvis.agent.tools import communication
 from jarvis.agent.tools import proactivity
+from jarvis.agent.tools import missions

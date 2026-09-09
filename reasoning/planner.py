@@ -290,10 +290,13 @@ class TaskPlanner:
 
     def __init__(
         self,
-        memory: Any,                        # MemoryManager — avoids circular import
-        policy: "ReasoningPolicy",
+        memory: Optional[Any] = None,       # MemoryManager — avoids circular import
+        policy: Optional[Any] = None,       # ReasoningPolicy
         bus:    Any = None,
     ) -> None:
+        if policy is None:
+            from jarvis.reasoning.policy import ReasoningPolicy
+            policy = ReasoningPolicy()
         self._memory = memory
         self._policy = policy
         self._bus    = bus
@@ -431,7 +434,111 @@ class TaskPlanner:
         )
         return new_plan
 
-    # ── Step builders ─────────────────────────────────────────────────────────
+    async def revise_plan(
+        self,
+        mission: Any,
+        failed_or_stale_step_id: str,
+        recovery_observations: Dict[str, Any],
+    ) -> Any:
+        """
+        Phase 10.2.13 Recovery Plan Revision Contract.
+        
+        Rules:
+        - original objective is immutable.
+        - priority is immutable unless explicit user action changes it.
+        - completed + VERIFIED_SUCCESS steps are frozen (never re-executed).
+        - only unresolved execution (failed, stale, or downstream blocked) may be adapted.
+        - environmental prerequisites may be restored (e.g. re-navigating browser, re-focusing window).
+        - revised steps must pass normal execution classification (classify_execution()).
+        - revised steps must pass SecurityGate.
+        - previous confirmations do not automatically transfer to new steps.
+        - increment plan_version / revision_count.
+        - persist revision audit trail in mission context/journal.
+        """
+        from jarvis.core.missions import MissionStatus, StepVerificationState, StepExecutionClass
+        
+        orig_obj = mission.objective
+        orig_pri = mission.priority
+        
+        logger.info(
+            f"[planner] revise_plan requested for mission {mission.mission_id}, "
+            f"step {failed_or_stale_step_id}. Observations: {list(recovery_observations.keys())}"
+        )
+        
+        # Identify the stale or failed step
+        target_step = mission.step_by_id(failed_or_stale_step_id)
+        if not target_step:
+            logger.warning(f"[planner] target step {failed_or_stale_step_id} not found in mission {mission.mission_id}")
+            return mission
+
+        # Frozen step invariant: if already completed and verified success, cannot be revised/re-executed
+        if target_step.status == MissionStatus.COMPLETED and target_step.verification_state == StepVerificationState.VERIFIED_SUCCESS:
+            logger.warning(f"[planner] step {failed_or_stale_step_id} is already completed & verified; refusing revision")
+            return mission
+
+        # Adapt step arguments or environment restoration based on observations
+        if "re_perceived_args" in recovery_observations:
+            target_step.tool_args.update(recovery_observations["re_perceived_args"])
+            logger.info(f"[planner] updated step {failed_or_stale_step_id} args from re-perception observations")
+
+        # Handle UI / Browser environmental drift:
+        # e.g., stale window HWND or browser tab crashed/closed
+        if recovery_observations.get("browser_restart_needed") or recovery_observations.get("navigation_lost"):
+            nav_url = recovery_observations.get("target_url") or target_step.tool_args.get("url")
+            if nav_url:
+                from jarvis.core.missions import MissionStep, StepType, StepFailurePolicy
+                nav_step_id = f"restore_nav_{uuid.uuid4().hex[:6]}"
+                nav_step = MissionStep(
+                    step_id               = nav_step_id,
+                    title                 = f"Restore browser session to {nav_url}",
+                    step_type             = StepType.TOOL_CALL,
+                    tool_name             = "browser_navigate",
+                    tool_args             = {"url": nav_url},
+                    depends_on            = list(target_step.depends_on),
+                    status                = MissionStatus.PENDING,
+                    on_failure            = StepFailurePolicy.ABORT,
+                    is_consequential      = False,
+                )
+                nav_step.execution_class = nav_step.classify_execution()
+                
+                # Target step now depends on the restored navigation step
+                target_step.depends_on = [nav_step_id]
+                
+                # Insert navigation step before target_step
+                idx = mission.steps.index(target_step)
+                mission.steps.insert(idx, nav_step)
+                logger.info(f"[planner] injected environmental restoration step {nav_step_id} into mission DAG")
+
+        # Classify all steps again to ensure safety invariant
+        for s in mission.steps:
+            s.execution_class = s.classify_execution()
+
+        # Update revision metadata & plan_version
+        curr_ver = mission.context.get("plan_version", 1)
+        mission.context["plan_version"] = curr_ver + 1
+        
+        revisions = mission.metadata.setdefault("revision_history", [])
+        revisions.append({
+            "revised_at": time.time(),
+            "target_step_id": failed_or_stale_step_id,
+            "observations": {k: str(v) for k, v in recovery_observations.items()},
+            "plan_version": curr_ver + 1,
+        })
+        
+        # Enforce objective and priority immutability
+        mission.objective = orig_obj
+        mission.priority = orig_pri
+        mission.updated_at = time.time()
+        
+        if self._bus:
+            await self._bus.emit(
+                "mission.plan_revised",
+                mission_id              = mission.mission_id,
+                failed_or_stale_step_id = failed_or_stale_step_id,
+                plan_version            = curr_ver + 1,
+            )
+            
+        return mission
 
     def _build_conversation(
         self,

@@ -470,8 +470,50 @@ class PlanExecutor:
                             f"idempotency_key={m_step.idempotency_key}; proceeding with guard."
                         )
 
+        # ── Journal PRE_ACTION_DISPATCH Crash Consistency ──
+        journal = None
+        if self._mission_store is not None and state.mission is not None:
+            try:
+                from jarvis.core.mission_journal import JournalEventType
+                from jarvis.core.missions import StepExecutionState
+                journal = self._mission_store.get_journal(state.mission.mission_id)
+                m_step = state.mission.step_by_id(step.step_id)
+                
+                # Write PRE_ACTION_DISPATCH and sync to durable storage
+                await journal.append(
+                    event_type      = JournalEventType.PRE_ACTION_DISPATCH,
+                    step_id         = step.step_id,
+                    tool_name       = step.tool_name,
+                    idempotency_key = getattr(m_step, "idempotency_key", None),
+                    tool_args       = step.tool_args,
+                    payload         = {
+                        "execution_class": getattr(m_step, "execution_class", "READ_ONLY"),
+                        "timeout_s":       step.timeout_s,
+                    }
+                )
+                if m_step is not None:
+                    m_step.execution_state = StepExecutionState.PRE_ACTION_LOGGED
+            except Exception as j_exc:
+                logger.error(f"[executor] PRE_ACTION journal fsync failed for {step.step_id}: {j_exc}")
+                return False, f"Crash-consistency journal write failed: {j_exc}"
+
         try:
             async with asyncio.timeout(step.timeout_s):
+                if journal is not None:
+                    try:
+                        from jarvis.core.mission_journal import JournalEventType
+                        from jarvis.core.missions import StepExecutionState
+                        await journal.append(
+                            event_type = JournalEventType.DISPATCHED,
+                            step_id    = step.step_id,
+                            tool_name  = step.tool_name,
+                        )
+                        m_step = state.mission.step_by_id(step.step_id)
+                        if m_step:
+                            m_step.execution_state = StepExecutionState.DISPATCHED
+                    except Exception:
+                        pass
+
                 if step.step_type == StepType.LLM_CALL:
                     outcome = await self._exec_llm(step, state)
                 elif step.step_type == StepType.TOOL_CALL:
@@ -492,16 +534,93 @@ class PlanExecutor:
         except Exception as exc:
             outcome = False, str(exc)
 
-        # ── Canonical Mission Checkpoint: Post Step Execution ──
+        # ── Canonical Mission Checkpoint & Verification: Post Step Execution ──
         success, output = outcome
         if self._mission_store is not None and state.mission is not None:
             try:
-                from jarvis.core.missions import MissionStatus
+                from jarvis.core.missions import MissionStatus, StepExecutionState, StepVerificationState, StepExecutionClass
+                from jarvis.core.mission_journal import JournalEventType
                 m_step = state.mission.step_by_id(step.step_id)
                 if m_step is not None:
                     m_step.completed_at = time.time()
+                    
                     if success:
-                        m_step.status = MissionStatus.COMPLETED
+                        m_step.execution_state = StepExecutionState.EXECUTED
+                        if journal is not None:
+                            await journal.append(
+                                event_type = JournalEventType.EXECUTED,
+                                step_id    = step.step_id,
+                                tool_name  = step.tool_name,
+                                payload    = {"output_snippet": str(output)[:200]},
+                            )
+
+                        # Verification phase
+                        m_step.verification_state = StepVerificationState.VERIFYING
+                        if journal is not None:
+                            await journal.append(
+                                event_type = JournalEventType.VERIFICATION_STARTED,
+                                step_id    = step.step_id,
+                                tool_name  = step.tool_name,
+                            )
+
+                        # Execution class evaluation:
+                        # For READ_ONLY, SAFE_RETRY, or non-consequential tools returning success,
+                        # execution return is inherently self-verifying.
+                        # For CONSEQUENT actions, require verified condition or evidence.
+                        e_class = m_step.classify_execution()
+                        is_verified = False
+                        verif_evidence = {}
+
+                        if e_class == StepExecutionClass.READ_ONLY:
+                            is_verified = True
+                            verif_evidence = {"method": "read_only_observation", "output_received": bool(output)}
+                        elif e_class in (StepExecutionClass.SAFE_RETRY, StepExecutionClass.IDEMPOTENT):
+                            is_verified = True
+                            verif_evidence = {"method": "idempotent_return", "idempotency_key": m_step.idempotency_key}
+                        else:
+                            # Consequential tool: check tool result metadata or explicit evidence
+                            if hasattr(output, "metadata") and isinstance(output.metadata, dict):
+                                verif_evidence = output.metadata
+                                is_verified = True
+                            elif isinstance(output, dict) and "receipt_id" in output:
+                                verif_evidence = output
+                                is_verified = True
+                            elif not m_step.is_consequential:
+                                is_verified = True
+                                verif_evidence = {"method": "standard_execution_verified"}
+                            else:
+                                # Consequential without explicit evidence remains UNVERIFIED
+                                is_verified = False
+
+                        if is_verified:
+                            m_step.verification_state = StepVerificationState.VERIFIED_SUCCESS
+                            m_step.verification_method = verif_evidence.get("method", "tool_result_evidence")
+                            m_step.verified_at = time.time()
+                            m_step.verification_evidence = verif_evidence
+                            m_step.status = MissionStatus.COMPLETED
+                            m_step.execution_state = StepExecutionState.COMPLETED
+                            
+                            if journal is not None:
+                                await journal.append(
+                                    event_type = JournalEventType.POST_ACTION_VERIFIED,
+                                    step_id    = step.step_id,
+                                    tool_name  = step.tool_name,
+                                    payload    = verif_evidence,
+                                )
+                        else:
+                            m_step.verification_state = StepVerificationState.UNVERIFIED
+                            m_step.status = MissionStatus.BLOCKED
+                            m_step.execution_state = StepExecutionState.BLOCKED
+                            m_step.error = "Step executed but post-action verification could not be established."
+                            outcome = False, m_step.error
+                            if journal is not None:
+                                await journal.append(
+                                    event_type = JournalEventType.RECOVERY_REQUIRED,
+                                    step_id    = step.step_id,
+                                    tool_name  = step.tool_name,
+                                    payload    = {"reason": "verification_unresolved"},
+                                )
+
                         # Check output size for artifact offloading
                         import json
                         try:
@@ -518,7 +637,17 @@ class PlanExecutor:
                         else:
                             m_step.output = output
                     else:
+                        m_step.status = MissionStatus.FAILED
+                        m_step.execution_state = StepExecutionState.FAILED
+                        m_step.verification_state = StepVerificationState.VERIFICATION_FAILED
                         m_step.error = str(output)
+                        if journal is not None:
+                            await journal.append(
+                                event_type = JournalEventType.STEP_FAILED,
+                                step_id    = step.step_id,
+                                tool_name  = step.tool_name,
+                                payload    = {"error": str(output)},
+                            )
                     await self._mission_store.save(state.mission)
             except Exception as exc:
                 logger.warning(f"[executor] failed to checkpoint post-execution for step {step.step_id}: {exc}")

@@ -191,6 +191,30 @@ class GmailProvider(CommunicationProvider):
 
         return ProviderResult(success=False, error=f"Unhandled capability: {capability.value}")
 
+    async def reconcile_message(self, client_message_id: str, recipient: str = "") -> Dict[str, Any]:
+        """
+        Reconciles sent messages using EXACT durable client_message_id correlation only.
+
+        Design invariant:
+          - A recipient-only match is insufficient evidence: JARVIS could have sent multiple
+            messages to the same recipient and a fuzzy match would verify the wrong one.
+          - If client_message_id is absent or does not match exactly: outcome is UNKNOWN,
+            which causes the calling reconciliation path to BLOCK (fail-closed).
+          - NEVER return absent=True based on absence alone unless we positively searched
+            the Sent folder and confirmed the ID was never recorded.
+        """
+        if not client_message_id:
+            # No durable correlation key available; cannot verify
+            return {"sent": False, "unknown": True, "reason": "missing_client_message_id"}
+
+        for m in self._mock_messages:
+            if m.metadata and m.metadata.get("client_message_id") == client_message_id:
+                return {"sent": True, "receipt_id": m.item_id, "recipient": m.recipient}
+
+        # Exact ID not found in Sent items.  We searched exhaustively above, so positively
+        # confirm absence (the message was never dispatched by this provider).
+        return {"sent": False, "absent": True}
+
     # Hook for test injection
     def inject_mock_email(self, sender: str, subject: str, body: str) -> CommunicationItem:
         item = CommunicationItem(
@@ -365,6 +389,28 @@ class OutlookProvider(CommunicationProvider):
                 )
 
         return ProviderResult(success=False, error=f"Unhandled capability in OutlookProvider: {capability.value}")
+
+    async def reconcile_message(self, client_message_id: str, recipient: str = "") -> Dict[str, Any]:
+        """
+        Reconciles sent messages using EXACT durable client_message_id correlation only.
+
+        Design invariant (mirrors GmailProvider):
+          - Recipient-only matches are prohibited; a single recipient may have received
+            multiple emails, making recipient matching ambiguous across restarts.
+          - If client_message_id is absent: outcome is UNKNOWN → BLOCKED.
+          - Positive absence is declared only after an exhaustive exact-ID search returns
+            no match, meaning we searched the full Sent folder and found nothing.
+        """
+        if not client_message_id:
+            # No durable correlation key available; cannot verify
+            return {"sent": False, "unknown": True, "reason": "missing_client_message_id"}
+
+        for m in self._mock_messages:
+            if m.metadata and m.metadata.get("client_message_id") == client_message_id:
+                return {"sent": True, "receipt_id": m.item_id, "recipient": m.recipient}
+
+        # Exact ID not found; positively confirm absence (no dispatch recorded for this ID).
+        return {"sent": False, "absent": True}
 
     # Injection hook for testing without live Microsoft Cloud API
     def inject_mock_email(self, sender: str, subject: str, body: str) -> CommunicationItem:

@@ -427,7 +427,13 @@ class TestReadOnlyTools(unittest.IsolatedAsyncioTestCase):
 
     async def test_inspect_window_controls_tool_execution(self):
         t = tool_reg.get("inspect_window_controls")
-        result = await t.func(hwnd=0, max_depth=1)
+        # In non-interactive background runs, foreground window may be 0; fallback to desktop window handle
+        wm = WindowManager()
+        hwnd = wm.get_foreground_hwnd()
+        if not hwnd:
+            import ctypes
+            hwnd = ctypes.windll.user32.GetDesktopWindow()
+        result = await t.func(hwnd=hwnd, max_depth=1)
         self.assertEqual(result.status, ToolStatus.SUCCESS)
         self.assertIsInstance(result.data, str)
 

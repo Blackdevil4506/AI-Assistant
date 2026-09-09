@@ -364,6 +364,19 @@ class JARVISLauncher:
         proactivity.attach_daily_rhythm(daily_rhythm)
         self._sm.register(daily_rhythm)
 
+        # ── Phase 10.2.13 Level-4 Mission Recovery Manager ────────────────────
+        from jarvis.runtime.mission_recovery import MissionRecoveryManager
+        from jarvis.core.missions import mission_store
+        recovery_manager = MissionRecoveryManager(
+            bus                 = bus,
+            mission_store       = mission_store,
+            planner             = reasoning.planner if hasattr(reasoning, "planner") else None,
+            executor            = reasoning.executor if hasattr(reasoning, "executor") else None,
+            proactivity         = proactivity,
+            activity_supervisor = activity_sup,
+        )
+        self._sm.register(recovery_manager)
+
         for extra in self._extras:
             self._sm.register(extra)
             logger.info(f"Extra service registered: {extra.name}")

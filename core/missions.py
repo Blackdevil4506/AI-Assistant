@@ -20,9 +20,10 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
-from jarvis.agent.tools.registry import ToolResult, ToolStatus
+if TYPE_CHECKING:
+    from jarvis.agent.tools.registry import ToolResult, ToolStatus
 from jarvis.reasoning.intent import IntentCategory
 from jarvis.reasoning.planner import StepType, TaskPriority
 
@@ -32,14 +33,44 @@ logger = logging.getLogger(__name__)
 # ── Mission Status Enum ───────────────────────────────────────────────────────
 
 class MissionStatus(str, Enum):
-    DRAFT     = "DRAFT"
-    PENDING   = "PENDING"
-    RUNNING   = "RUNNING"
-    PAUSED    = "PAUSED"
-    BLOCKED   = "BLOCKED"      # Waiting on confirmation or dependency
-    COMPLETED = "COMPLETED"
-    FAILED    = "FAILED"
-    CANCELLED = "CANCELLED"
+    DRAFT              = "DRAFT"
+    PENDING            = "PENDING"
+    CLAIMED            = "CLAIMED"
+    RUNNING            = "RUNNING"
+    PRE_ACTION_LOGGED  = "PRE_ACTION_LOGGED"
+    DISPATCHED         = "DISPATCHED"
+    EXECUTED           = "EXECUTED"
+    RECOVERY_REQUIRED  = "RECOVERY_REQUIRED"
+    RECONCILING        = "RECONCILING"
+    UNKNOWN            = "UNKNOWN"
+    PAUSED             = "PAUSED"
+    BLOCKED            = "BLOCKED"      # Waiting on confirmation or dependency or ambiguous action
+    COMPLETED          = "COMPLETED"
+    FAILED             = "FAILED"
+    CANCELLED          = "CANCELLED"
+
+
+class StepExecutionState(str, Enum):
+    PENDING            = "PENDING"
+    CLAIMED            = "CLAIMED"
+    PRE_ACTION_LOGGED  = "PRE_ACTION_LOGGED"
+    DISPATCHED         = "DISPATCHED"
+    EXECUTED           = "EXECUTED"
+    RECOVERY_REQUIRED  = "RECOVERY_REQUIRED"
+    RECONCILING        = "RECONCILING"
+    UNKNOWN            = "UNKNOWN"
+    BLOCKED            = "BLOCKED"
+    COMPLETED          = "COMPLETED"
+    FAILED             = "FAILED"
+    CANCELLED          = "CANCELLED"
+
+
+class StepVerificationState(str, Enum):
+    UNVERIFIED          = "UNVERIFIED"
+    VERIFYING           = "VERIFYING"
+    VERIFIED_SUCCESS    = "VERIFIED_SUCCESS"
+    VERIFIED_ABSENT     = "VERIFIED_ABSENT"
+    VERIFICATION_FAILED = "VERIFICATION_FAILED"
 
 
 class StepFailurePolicy(str, Enum):
@@ -61,30 +92,35 @@ class StepExecutionClass(str, Enum):
 
 @dataclass
 class MissionStep:
-    step_id:            str
-    title:              str
-    step_type:          StepType
-    tool_name:          Optional[str]        = None
-    tool_args:          Dict[str, Any]       = field(default_factory=dict)
-    prompt_hint:        Optional[str]        = None
-    depends_on:         List[str]            = field(default_factory=list)
-    status:             MissionStatus        = MissionStatus.PENDING
-    result:             Optional[ToolResult] = None
-    retry_count:        int                  = 0
-    max_retries:        int                  = 3
-    timeout_s:          float                = 30.0
-    on_failure:         StepFailurePolicy    = StepFailurePolicy.RETRY
-    error:              Optional[str]        = None
-    started_at:         Optional[float]      = None
-    completed_at:       Optional[float]      = None
-    output_key:         Optional[str]        = None
-    input_from:         Optional[str]        = None
-    condition_key:      Optional[str]        = None
-    expected_value:     Optional[Any]        = None
-    idempotency_key:    Optional[str]        = None
-    is_consequential:   bool                 = False
-    execution_class:    StepExecutionClass   = StepExecutionClass.READ_ONLY
-    artifact_ref:       Optional[str]        = None
+    step_id:               str
+    title:                 str
+    step_type:             StepType
+    tool_name:             Optional[str]                  = None
+    tool_args:             Dict[str, Any]                 = field(default_factory=dict)
+    prompt_hint:           Optional[str]                  = None
+    depends_on:            List[str]                      = field(default_factory=list)
+    status:                MissionStatus                  = MissionStatus.PENDING
+    execution_state:       StepExecutionState             = StepExecutionState.PENDING
+    verification_state:    StepVerificationState          = StepVerificationState.UNVERIFIED
+    verification_method:   Optional[str]                  = None
+    verified_at:           Optional[float]                = None
+    verification_evidence: Optional[Dict[str, Any]]       = None
+    result:                Optional[ToolResult]           = None
+    retry_count:           int                            = 0
+    max_retries:           int                            = 3
+    timeout_s:             float                          = 30.0
+    on_failure:            StepFailurePolicy              = StepFailurePolicy.RETRY
+    error:                 Optional[str]                  = None
+    started_at:            Optional[float]                = None
+    completed_at:          Optional[float]                = None
+    output_key:            Optional[str]                  = None
+    input_from:            Optional[str]                  = None
+    condition_key:         Optional[str]                  = None
+    expected_value:        Optional[Any]                  = None
+    idempotency_key:       Optional[str]                  = None
+    is_consequential:      bool                           = False
+    execution_class:       StepExecutionClass             = StepExecutionClass.READ_ONLY
+    artifact_ref:          Optional[str]                  = None
 
     def classify_execution(self) -> StepExecutionClass:
         """
@@ -123,8 +159,8 @@ class MissionStep:
         if self.tool_name in ("browser_navigate", "comm_draft_message"):
             return StepExecutionClass.SAFE_RETRY
 
-        # Consequential communication actions (zero blind physical retries)
-        if self.tool_name in ("comm_send_message", "comm_reply", "comm_delete_message"):
+        # Consequential file and communication actions (zero blind physical retries)
+        if self.tool_name in ("comm_send_message", "comm_reply", "comm_delete_message", "delete_file", "write_file", "edit_file", "execute_code"):
             return StepExecutionClass.CONSEQUENT
 
         # Browser Download: Effect-aware based on file extension
@@ -220,29 +256,34 @@ class MissionStep:
 
     def to_dict(self) -> Dict[str, Any]:
         data = {
-            "step_id":          self.step_id,
-            "title":            self.title,
-            "step_type":        getattr(self.step_type, 'value', None) or str(self.step_type).split('.')[-1],
-            "tool_name":        self.tool_name,
-            "tool_args":        self.tool_args,
-            "prompt_hint":      self.prompt_hint,
-            "depends_on":       self.depends_on,
-            "status":           getattr(self.status, 'value', None) or str(self.status).split('.')[-1],
-            "retry_count":      self.retry_count,
-            "max_retries":      self.max_retries,
-            "timeout_s":        self.timeout_s,
-            "on_failure":       getattr(self.on_failure, 'value', None) or str(self.on_failure).split('.')[-1],
-            "error":            self.error,
-            "started_at":       self.started_at,
-            "completed_at":     self.completed_at,
-            "output_key":       self.output_key,
-            "input_from":       self.input_from,
-            "condition_key":    self.condition_key,
-            "expected_value":   self.expected_value,
-            "idempotency_key":  self.idempotency_key,
-            "is_consequential": self.is_consequential,
-            "execution_class":  getattr(self.execution_class, 'value', None) or str(self.execution_class).split('.')[-1],
-            "artifact_ref":     self.artifact_ref,
+            "step_id":               self.step_id,
+            "title":                 self.title,
+            "step_type":             getattr(self.step_type, 'value', None) or str(self.step_type).split('.')[-1],
+            "tool_name":             self.tool_name,
+            "tool_args":             self.tool_args,
+            "prompt_hint":           self.prompt_hint,
+            "depends_on":            self.depends_on,
+            "status":                getattr(self.status, 'value', None) or str(self.status).split('.')[-1],
+            "execution_state":       getattr(self.execution_state, 'value', None) or str(self.execution_state).split('.')[-1],
+            "verification_state":    getattr(self.verification_state, 'value', None) or str(self.verification_state).split('.')[-1],
+            "verification_method":   self.verification_method,
+            "verified_at":           self.verified_at,
+            "verification_evidence": self.verification_evidence,
+            "retry_count":           self.retry_count,
+            "max_retries":           self.max_retries,
+            "timeout_s":             self.timeout_s,
+            "on_failure":            getattr(self.on_failure, 'value', None) or str(self.on_failure).split('.')[-1],
+            "error":                 self.error,
+            "started_at":            self.started_at,
+            "completed_at":          self.completed_at,
+            "output_key":            self.output_key,
+            "input_from":            self.input_from,
+            "condition_key":         self.condition_key,
+            "expected_value":        self.expected_value,
+            "idempotency_key":       self.idempotency_key,
+            "is_consequential":      self.is_consequential,
+            "execution_class":       getattr(self.execution_class, 'value', None) or str(self.execution_class).split('.')[-1],
+            "artifact_ref":          self.artifact_ref,
         }
         if self.result:
             data["result"] = {
@@ -283,6 +324,24 @@ class MissionStep:
             except ValueError:
                 status = MissionStatus.PENDING
 
+        exec_state_str = data.get("execution_state")
+        if exec_state_str:
+            try:
+                exec_state = StepExecutionState(exec_state_str)
+            except Exception:
+                exec_state = StepExecutionState(status.value) if status.value in StepExecutionState.__members__ else StepExecutionState.PENDING
+        else:
+            try:
+                exec_state = StepExecutionState(status.value)
+            except Exception:
+                exec_state = StepExecutionState.PENDING
+
+        verif_state_str = data.get("verification_state", "UNVERIFIED")
+        try:
+            verif_state = StepVerificationState(verif_state_str)
+        except Exception:
+            verif_state = StepVerificationState.UNVERIFIED
+
         on_failure = data.get("on_failure", "RETRY")
         if isinstance(on_failure, str):
             try:
@@ -297,30 +356,35 @@ class MissionStep:
             exec_class = StepExecutionClass.READ_ONLY
 
         return cls(
-            step_id          = data["step_id"],
-            title            = data.get("title", data["step_id"]),
-            step_type        = step_type,
-            tool_name        = data.get("tool_name"),
-            tool_args        = data.get("tool_args", {}),
-            prompt_hint      = data.get("prompt_hint"),
-            depends_on       = data.get("depends_on", []),
-            status           = status,
-            result           = res,
-            retry_count      = data.get("retry_count", 0),
-            max_retries      = data.get("max_retries", 3),
-            timeout_s        = float(data.get("timeout_s", 30.0)),
-            on_failure       = on_failure,
-            error            = data.get("error"),
-            started_at       = data.get("started_at"),
-            completed_at     = data.get("completed_at"),
-            output_key       = data.get("output_key"),
-            input_from       = data.get("input_from"),
-            condition_key    = data.get("condition_key"),
-            expected_value   = data.get("expected_value"),
-            idempotency_key  = data.get("idempotency_key"),
-            is_consequential = bool(data.get("is_consequential", False)),
-            execution_class  = exec_class,
-            artifact_ref     = data.get("artifact_ref"),
+            step_id               = data["step_id"],
+            title                 = data.get("title", data["step_id"]),
+            step_type             = step_type,
+            tool_name             = data.get("tool_name"),
+            tool_args             = data.get("tool_args", {}),
+            prompt_hint           = data.get("prompt_hint"),
+            depends_on            = data.get("depends_on", []),
+            status                = status,
+            execution_state       = exec_state,
+            verification_state    = verif_state,
+            verification_method   = data.get("verification_method"),
+            verified_at           = data.get("verified_at"),
+            verification_evidence = data.get("verification_evidence"),
+            result                = res,
+            retry_count           = data.get("retry_count", 0),
+            max_retries           = data.get("max_retries", 3),
+            timeout_s             = float(data.get("timeout_s", 30.0)),
+            on_failure            = on_failure,
+            error                 = data.get("error"),
+            started_at            = data.get("started_at"),
+            completed_at          = data.get("completed_at"),
+            output_key            = data.get("output_key"),
+            input_from            = data.get("input_from"),
+            condition_key         = data.get("condition_key"),
+            expected_value        = data.get("expected_value"),
+            idempotency_key       = data.get("idempotency_key"),
+            is_consequential      = bool(data.get("is_consequential", False)),
+            execution_class       = exec_class,
+            artifact_ref          = data.get("artifact_ref"),
         )
 
 
@@ -494,6 +558,7 @@ class MissionStore:
         data_str = json.dumps(mission.to_dict(), indent=2)
 
         def _sync_atomic_write():
+            self._dir.mkdir(parents=True, exist_ok=True)
             fd, tmp_path = tempfile.mkstemp(dir=self._dir, prefix="tmp_msn_", suffix=".json")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(data_str)
@@ -688,6 +753,12 @@ class MissionStore:
             return await asyncio.to_thread(_sync_read_art)
         except Exception:
             return None
+
+    def get_journal(self, mission_id: str) -> Any:
+        """Returns a MissionJournal instance for the given mission_id."""
+        from jarvis.core.mission_journal import MissionJournal
+        journals_dir = self._dir / "journals"
+        return MissionJournal(mission_id=mission_id, journals_dir=journals_dir)
 
     async def delete(self, mission_id: str) -> bool:
         """Removes a mission from cache and disk."""
