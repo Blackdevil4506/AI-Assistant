@@ -245,6 +245,15 @@ _COMPOUND_SEP = re.compile(
     re.IGNORECASE,
 )
 
+# Deictic and visual reference patterns for on-demand bounded perception
+_DEICTIC_RE = re.compile(
+    r"\b(what\s+is\s+this|what\'?s\s+this|what\s+am\s+i\s+looking\s+at|what\'?s\s+on\s+my\s+screen|"
+    r"look\s+at\s+this|click\s+that|summarize\s+this\s+error|describe\s+this\s+window)\b",
+    re.IGNORECASE,
+)
+
+
+
 
 # ── Classifier ────────────────────────────────────────────────────────────────
 
@@ -292,6 +301,32 @@ class IntentClassifier:
             result = self._fast_path(text)
             if result.confidence < _FAST_PATH_THRESHOLD and self._llm_call:
                 result = await self._llm_fallback(text, context, hint=result)
+
+        # Bounded On-Demand Perception (Phase 10.2.15)
+        # Trigger ScreenContext if deictic/visual references or GUI-dependent intents are detected
+        # and images have not already been supplied by the user/caller.
+        if not getattr(result, "images", None):
+            is_deictic = bool(_DEICTIC_RE.search(text))
+            is_gui_dependent = (result.intent in (IntentCategory.SYSTEM_CONTROL, IntentCategory.AUTOMATION) 
+                                and any(kw in text.lower() for kw in ("window", "screen", "button", "app", "ui", "click", "menu", "tab")))
+            if is_deictic or is_gui_dependent:
+                try:
+                    from jarvis.agent.perception.screen_context import ScreenContextSynthesizer
+                    from jarvis.agent.perception.uia_inspector import UIAInspector
+                    synth = ScreenContextSynthesizer(uia_inspector=UIAInspector(default_timeout_s=1.5, max_nodes=15))
+                    s_ctx, s_img = synth.capture_context(include_image=False, max_controls=15)
+                    if s_ctx and s_ctx.summary_text:
+                        # Limit to safe token budget (<500 tokens ~ 2000 chars)
+                        summary = s_ctx.summary_text[:2000]
+                        result.entities["screen_context"] = summary
+                        if not context.is_empty():
+                            context.relevant_facts.append(summary)
+                        else:
+                            context.relevant_facts = [summary]
+                    if s_img:
+                        result.images = [s_img]
+                except Exception as p_exc:
+                    logger.debug(f"[IntentClassifier] Bounded perception acquisition skipped/failed: {p_exc}")
 
         result = self._check_clarification(result, text, context)
 

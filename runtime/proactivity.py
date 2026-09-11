@@ -27,10 +27,12 @@ Interruption & Delivery Policy:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import time
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from jarvis.reasoning.briefing_synthesizer import (
     BriefingSynthesizer,
@@ -168,6 +170,11 @@ class ProactivityEngine(ServiceModule):
         self._alerts_history: List[Dict[str, Any]] = []
         self._active_briefing: Optional[SituationalBriefing] = None
         self._tts_lock = asyncio.Lock()
+
+        # Phase 10.2.15: Idempotent mission event deduplication
+        from pathlib import Path
+        self._delivery_log_path = Path(os.environ.get("JARVIS_DATA_DIR", "data")) / "delivered_mission_events.json"
+        self._delivered_mission_events: Set[str] = self._load_delivered_events()
 
     def set_user_context(self, context: UserActivityContext) -> None:
         old = self._context
@@ -323,6 +330,83 @@ class ProactivityEngine(ServiceModule):
                 self.set_user_context(UserActivityContext(context.upper()))
             except Exception:
                 pass
+
+        # 5. Phase 10.2.15: Background mission lifecycle events & deduplication
+        @self._bus.on("mission.completed")
+        async def _on_mission_completed(mission_id: str = "", objective: str = "", event_id: str = "", **_):
+            e_id = event_id or f"{mission_id}:COMPLETED"
+            if not self._record_delivered_event(e_id):
+                logger.info(f"[ProactivityEngine] Suppressing duplicate delivery for mission event: {e_id}")
+                return
+            await self.process_signal(
+                title      = "Mission Completed",
+                message    = f"Sir, the task '{objective}' has completed successfully.",
+                importance = EventImportance.IMPORTANT,
+                category   = "mission",
+                privacy    = PrivacyClassification.INTERNAL,
+            )
+
+        @self._bus.on("mission.failed")
+        async def _on_mission_failed(mission_id: str = "", objective: str = "", error: str = "", event_id: str = "", **_):
+            e_id = event_id or f"{mission_id}:FAILED"
+            if not self._record_delivered_event(e_id):
+                logger.info(f"[ProactivityEngine] Suppressing duplicate delivery for mission event: {e_id}")
+                return
+            err_text = f" ({error})" if error else ""
+            await self.process_signal(
+                title      = "Mission Failed",
+                message    = f"Sir, the task '{objective}' failed to complete{err_text}.",
+                importance = EventImportance.CRITICAL,
+                category   = "mission",
+                privacy    = PrivacyClassification.INTERNAL,
+            )
+
+        @self._bus.on("mission.blocked")
+        async def _on_mission_blocked(mission_id: str = "", objective: str = "", error: str = "", event_id: str = "", **_):
+            e_id = event_id or f"{mission_id}:BLOCKED"
+            if not self._record_delivered_event(e_id):
+                logger.info(f"[ProactivityEngine] Suppressing duplicate delivery for mission event: {e_id}")
+                return
+            await self.process_signal(
+                title      = "Mission Blocked",
+                message    = f"Sir, the task '{objective}' is blocked and awaiting authorization.",
+                importance = EventImportance.CRITICAL,
+                category   = "mission",
+                privacy    = PrivacyClassification.INTERNAL,
+            )
+
+    def _load_delivered_events(self) -> Set[str]:
+        """Loads delivered mission event IDs from disk for restart idempotency."""
+        if not self._delivery_log_path.exists():
+            return set()
+        try:
+            with open(self._delivery_log_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return set(data) if isinstance(data, list) else set()
+        except Exception as exc:
+            logger.warning(f"[ProactivityEngine] Could not read delivery log {self._delivery_log_path}: {exc}")
+            return set()
+
+    def _record_delivered_event(self, event_id: str) -> bool:
+        """
+        Atomically records a delivered event ID.
+        Returns True if newly recorded, False if already delivered (duplicate).
+        """
+        if not event_id or event_id in self._delivered_mission_events:
+            return False
+        self._delivered_mission_events.add(event_id)
+        try:
+            self._delivery_log_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = self._delivery_log_path.with_suffix(".tmp")
+            with open(tmp_file, "w", encoding="utf-8") as f:
+                json.dump(list(self._delivered_mission_events), f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_file, self._delivery_log_path)
+        except Exception as exc:
+            logger.warning(f"[ProactivityEngine] Could not persist delivery log: {exc}")
+        return True
+
 
     # ── Signal Processing & Interruption Evaluation ───────────────────────────
 

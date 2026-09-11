@@ -204,6 +204,26 @@ class PlanExecutor:
                     state.mission.status = MissionStatus.FAILED
                 state.mission.completed_at = time.time()
                 await self._mission_store.save(state.mission)
+
+                # Emit canonical structured background mission events for ProactivityEngine / DeliveryPolicyAdapter
+                m_id = state.mission.mission_id
+                m_status = state.mission.status.value
+                m_event_id = f"{m_id}:{m_status}"
+                event_payload = {
+                    "mission_id":   m_id,
+                    "status":       m_status,
+                    "objective":    state.mission.objective,
+                    "error":        getattr(state.mission, "error", None) or state.error,
+                    "completed_at": state.mission.completed_at,
+                    "event_id":     m_event_id,
+                }
+                if state.mission.status == MissionStatus.COMPLETED:
+                    await self._emit("mission.completed", **event_payload)
+                elif state.mission.status == MissionStatus.FAILED:
+                    await self._emit("mission.failed", **event_payload)
+                elif state.mission.status == MissionStatus.BLOCKED:
+                    await self._emit("mission.blocked", **event_payload)
+
             except Exception as exc:
                 logger.warning(f"[executor] failed to save terminal mission state: {exc}")
 
@@ -218,6 +238,7 @@ class PlanExecutor:
 
         self._runs.pop(plan.plan_id, None)
         return result
+
 
     @staticmethod
     def _plan_from_mission(mission: Any) -> ExecutionPlan:

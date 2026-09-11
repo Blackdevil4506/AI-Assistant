@@ -148,9 +148,26 @@ class ReflectionEngine:
         learnings = await self.extract_learnings(plan, result)
         for content in learnings:
             if self._memory:
-                await self._memory.remember(
-                    content, tags=["reflection", plan.intent.intent.value.lower()]
-                )
+                try:
+                    from jarvis.memory.types import MemoryProvenance, MemoryPrivacyLevel
+                    prov = MemoryProvenance.MODEL_INFERRED
+                    priv = MemoryPrivacyLevel.INTERNAL
+                except Exception:
+                    prov = None
+                    priv = None
+                kwargs = {
+                    "tags": ["reflection", plan.intent.intent.value.lower()],
+                    "metadata": {
+                        "source_component": "REFLECTION_ENGINE",
+                        "plan_id": plan.plan_id,
+                        "confidence": report.confidence if 'report' in locals() else confidence,
+                    }
+                }
+                if prov is not None:
+                    kwargs["provenance"] = prov
+                if priv is not None:
+                    kwargs["privacy_level"] = priv
+                await self._memory.remember(content, **kwargs)
 
         escalate = (
             replan_recommended

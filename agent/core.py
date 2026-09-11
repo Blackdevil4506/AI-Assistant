@@ -247,54 +247,27 @@ class AgentCore:
     # ── Core reasoning loop ───────────────────────────────────────────────────
 
     async def _run(self, user_text: str, images: Optional[List[Any]] = None) -> str:
-        """Build context, run the agentic loop, return final text response."""
+        """
+        Build context and route turn through canonical ReasoningEngine.
+        If ReasoningEngine is unavailable, uninitialized, or raises an error,
+        fall back to safe degraded mode (informational only, zero tools permitted).
+        """
         self._turn_tools = []
 
-        # New path — ReasoningEngine present
         if self._reasoning is not None:
-            return await self._run_via_reasoning(user_text, images=images)
+            try:
+                return await self._run_via_reasoning(user_text, images=images)
+            except Exception as exc:
+                logger.error(f"ReasoningEngine execution failed: {exc}", exc_info=True)
+                return await self._run_degraded(user_text, images=images)
 
-        # Connection Points 2 and 4 — memory context + history delegation
-        if self._memory:
-            # Connection Point 2: retrieve context from MemoryManager
-            ctx            = await self._memory.get_context(user_text)
-            memory_ctx_str = ctx.to_prompt_block() if not ctx.is_empty() else None
-            # Connection Point 4: history comes from ShortTermMemory via context;
-            # current user turn is not yet in ShortTerm (added in on_turn_end)
-            user_msg = {"role": "user", "content": user_text}
-            if images:
-                user_msg["images"] = images
-            messages_tail  = ctx.recent_turns + [user_msg]
-        else:
-            memory_ctx_str = None
-            user_msg = {"role": "user", "content": user_text}
-            if images:
-                user_msg["images"] = images
-            self._history.append(user_msg)
-            self._trim_history()
-            messages_tail  = self._history
-
-        system_prompt = await build_system_prompt(
-            user_name   = self._cfg.user_name,
-            user_domain = self._cfg.user_domain,
-            memory_ctx  = memory_ctx_str,
-        )
-
-        messages = [{"role": "system", "content": system_prompt}] + messages_tail
-        result   = await self._agentic_loop(messages)
-
-        # Fallback history append when no memory layer is present
-        if not self._memory and result:
-            self._history.append({"role": "assistant", "content": result})
-
-        return result
+        return await self._run_degraded(user_text, images=images)
 
     async def _run_via_reasoning(self, user_text: str, images: Optional[List[Any]] = None) -> str:
         """
-        Route the turn through ReasoningEngine instead of the legacy
-        agentic loop. MemoryManager is still consulted for context
-        (never bypassed); ToolDispatcher is still the only path tool
-        calls take (via execute_tool, wired in by the launcher).
+        Route the turn through ReasoningEngine. MemoryManager is consulted
+        for context (never bypassed); ToolDispatcher is accessed only through
+        PlanExecutor -> ToolDispatcher -> SecurityGate.
         """
         if self._memory:
             context = await self._memory.get_context(user_text)
@@ -314,178 +287,111 @@ class AgentCore:
 
         return result.response or "Understood, sir."
 
-
-    async def _agentic_loop(self, messages: List[Dict]) -> str:
+    async def _run_degraded(self, user_text: str, images: Optional[List[Any]] = None) -> str:
         """
-        LLM → tool calls → results → LLM → ... until a final text response.
-
-        The working copy of messages grows as tool calls are appended.
-        We never mutate self._history during the loop — only at the end.
+        Safe Degraded Mode when ReasoningEngine is absent or faulted.
+        Strictly zero tool calls permitted.
+        Informational questions are answered purely via LLM.
+        Any action or tool request is rejected fail-closed with the canonical response.
         """
-        if self._router:
-            return await self._agentic_loop_ai(messages)
+        action_intent_categories = {
+            "SYSTEM_CONTROL", "FILE_OPERATION", "AUTOMATION",
+            "COMMUNICATION", "SCHEDULING", "CYBERSECURITY",
+        }
 
-        tools        = get_schemas()
-        working_msgs = list(messages)  # local mutable copy
+        # Check intent to distinguish informational vs action request
+        is_action_request = False
+        try:
+            from jarvis.reasoning.intent import IntentClassifier
+            from jarvis.memory.types import MemoryContext
+            classifier = IntentClassifier()
+            # Fast-path classification without LLM call
+            res = classifier._fast_path(user_text)
+            if res.intent.value in action_intent_categories:
+                is_action_request = True
+        except Exception:
+            # Fallback heuristic if classifier import fails
+            action_keywords = (
+                "open ", "launch ", "start ", "run ", "close ", "kill ",
+                "delete ", "create ", "make ", "move ", "copy ", "rename ",
+                "write ", "send ", "email ", "message ", "schedule ", "remind ",
+                "automate ", "macro ", "scan ", "hack ", "reboot ", "shutdown "
+            )
+            lower_text = user_text.lower().strip()
+            if any(lower_text.startswith(kw) or f" {kw}" in lower_text for kw in action_keywords):
+                is_action_request = True
 
-        for turn in range(self._cfg.max_tool_turns):
-            response: LLMResponse = await self._llm.complete(
-                messages    = working_msgs,
-                tools       = tools,
-                max_tokens  = self._cfg.max_tokens,
-                temperature = self._cfg.temperature,
+        if is_action_request:
+            return (
+                "Sir, my advanced reasoning and execution subsystems are currently offline. "
+                "I can still answer informational questions, but I cannot execute actions until they are restored."
             )
 
-            logger.debug(
-                f"LLM turn {turn+1} | "
-                f"tool_calls={len(response.tool_calls)} | "
-                f"tokens={response.prompt_tokens}+{response.completion_tokens} | "
-                f"latency={response.latency_s:.2f}s"
-            )
+        # Purely informational response generation — strictly tools=None
+        if self._memory:
+            ctx = await self._memory.get_context(user_text)
+            memory_ctx_str = ctx.to_prompt_block() if not ctx.is_empty() else None
+            user_msg = {"role": "user", "content": user_text}
+            if images:
+                user_msg["images"] = images
+            messages_tail = ctx.recent_turns + [user_msg]
+        else:
+            memory_ctx_str = None
+            user_msg = {"role": "user", "content": user_text}
+            if images:
+                user_msg["images"] = images
+            self._history.append(user_msg)
+            self._trim_history()
+            messages_tail = self._history
 
-            # ── No tool calls → final text answer ────────────────────────────
-            if not response.has_tool_calls:
-                return response.text or "Understood, sir."
-
-            # ── Tool calls → execute and loop back ────────────────────────────
-            # Append the assistant's tool-call message
-            tool_call_message = self._build_tool_call_message(response)
-            working_msgs.append(tool_call_message)
-
-            await self._bus.emit(
-                "agent.tool_calls",
-                tools=[tc.name for tc in response.tool_calls],
-            )
-
-            # Execute all tool calls (parallel for safe, sequential for confirmed)
-            calls = [(tc.name, tc.arguments) for tc in response.tool_calls]
-            if len(calls) == 1:
-                results = [await self._dispatcher.execute(calls[0][0], calls[0][1])]
-            else:
-                results = await self._dispatcher.execute_many(calls)
-
-            # Append tool results to working messages
-            for tc, result in zip(response.tool_calls, results):
-                working_msgs.append({
-                    "role":         "tool",
-                    "tool_call_id": tc.id,
-                    "content":      result,
-                })
-
-        # Max turns hit — ask LLM to wrap up with what it has
-        logger.warning(f"Max tool turns ({self._cfg.max_tool_turns}) reached — forcing summary")
-        working_msgs.append({
-            "role":    "user",
-            "content": (
-                "Please provide a brief spoken summary of what you have done "
-                "and any results, without using any tools."
-            ),
-        })
-        final = await self._llm.complete(
-            messages    = working_msgs,
-            tools       = None,  # Disable tools for final summary
-            max_tokens  = 256,
-            temperature = self._cfg.temperature,
+        system_prompt = await build_system_prompt(
+            user_name   = self._cfg.user_name,
+            user_domain = self._cfg.user_domain,
+            memory_ctx  = memory_ctx_str,
         )
-        return final.text or "I have completed the requested actions, sir."
 
-    async def _agentic_loop_ai(self, messages: List[Dict]) -> str:
-        from jarvis.agent.ai.provider import AIRequest, AIMessage, AIToolDefinition, AIToolCall
-        from jarvis.agent.tools.registry import get_schemas
-        
-        tools = get_schemas()
-        ai_tools = [
-            AIToolDefinition(
-                name=t["function"]["name"], 
-                description=t["function"]["description"], 
-                parameters=t["function"]["parameters"]
-            ) for t in tools
-        ]
-        
-        working_msgs = list(messages)
-        
-        def _to_ai_messages(msgs: List[Dict]) -> List[AIMessage]:
-            res = []
-            for m in msgs:
-                role = m["role"]
-                if role == "assistant" and "tool_calls" in m:
-                    import json
-                    tcs = []
-                    for tc in m["tool_calls"]:
-                        args = tc["function"]["arguments"]
-                        if isinstance(args, str):
-                            args = json.loads(args)
-                        tcs.append(AIToolCall(id=tc["id"], name=tc["function"]["name"], arguments=args))
-                    res.append(AIMessage(role="assistant", content=m.get("content") or "", tool_calls=tcs))
-                elif role == "tool":
-                    res.append(AIMessage(role="tool", content=m["content"], tool_call_id=m.get("tool_call_id")))
-                else:
-                    res.append(AIMessage(role=role, content=m.get("content") or "", images=m.get("images")))
-            return res
+        messages = [{"role": "system", "content": system_prompt}] + messages_tail
 
-        for turn in range(self._cfg.max_tool_turns):
-            req = AIRequest(
-                messages=_to_ai_messages(working_msgs),
-                tools=ai_tools,
-                max_tokens=self._cfg.max_tokens,
-                temperature=self._cfg.temperature,
-            )
-            response = await self._router.generate(req)
-            
-            logger.debug(
-                f"AI Router turn {turn+1} | "
-                f"tool_calls={len(response.tool_calls)} | "
-                f"tokens={response.prompt_tokens}+{response.completion_tokens} | "
-                f"latency={response.latency_s:.2f}s"
-            )
-
-            if not response.tool_calls:
-                return response.text or "Understood, sir."
-
-            import json
-            tool_call_message = {
-                "role": "assistant",
-                "content": response.text or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.name,
-                            "arguments": json.dumps(tc.arguments) if isinstance(tc.arguments, dict) else tc.arguments
-                        }
-                    } for tc in response.tool_calls
+        try:
+            if self._router:
+                from jarvis.agent.ai.provider import AIRequest, AIMessage
+                from jarvis.agent.ai.router import RoutingRequest, RoutingStrategy
+                ai_messages = [
+                    AIMessage(role=m["role"], content=m.get("content", ""), images=m.get("images"))
+                    for m in messages
                 ]
-            }
-            working_msgs.append(tool_call_message)
-            await self._bus.emit("agent.tool_calls", tools=[tc.name for tc in response.tool_calls])
-            
-            calls = [(tc.name, tc.arguments) for tc in response.tool_calls]
-            if len(calls) == 1:
-                results = [await self._dispatcher.execute(calls[0][0], calls[0][1])]
+                req = AIRequest(
+                    messages=ai_messages,
+                    tools=None,
+                    max_tokens=self._cfg.max_tokens,
+                    temperature=self._cfg.temperature,
+                )
+                routing_req = RoutingRequest(
+                    ai_request=req,
+                    strategy=RoutingStrategy.BEST_AVAILABLE,
+                    preferred_provider=getattr(self._cfg, "provider", None),
+                )
+                response = await self._router.generate(routing_req)
+                result = response.text or "Understood, sir."
+            elif self._llm:
+                response = await self._llm.complete(
+                    messages=messages,
+                    tools=None,
+                    max_tokens=self._cfg.max_tokens,
+                    temperature=self._cfg.temperature,
+                )
+                result = response.text or "Understood, sir."
             else:
-                results = await self._dispatcher.execute_many(calls)
-                
-            for tc, result in zip(response.tool_calls, results):
-                working_msgs.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": result
-                })
-                
-        logger.warning(f"Max tool turns ({self._cfg.max_tool_turns}) reached — forcing summary")
-        working_msgs.append({
-            "role": "user",
-            "content": "Please provide a brief spoken summary of what you have done and any results, without using any tools."
-        })
-        req_final = AIRequest(
-            messages=_to_ai_messages(working_msgs),
-            tools=None,
-            max_tokens=256,
-            temperature=self._cfg.temperature,
-        )
-        final = await self._router.generate(req_final)
-        return final.text or "I have completed the requested actions, sir."
+                result = "Sir, my language generation systems are currently unavailable."
+        except Exception as exc:
+            logger.error(f"Degraded mode LLM generation failed: {exc}", exc_info=True)
+            result = "I am unable to generate a response at this time, sir."
+
+        if not self._memory and result:
+            self._history.append({"role": "assistant", "content": result})
+
+        return result
+
 
     # ── Message building helpers ──────────────────────────────────────────────
 
