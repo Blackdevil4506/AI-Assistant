@@ -59,7 +59,15 @@ class TTSEngine(ABC):
     # ── Abstract ──────────────────────────────────────────────────────────
 
     @abstractmethod
-    async def synthesize(self, text: str) -> bytes:
+    async def synthesize(
+        self,
+        text: str,
+        *,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+        volume: Optional[str] = None,
+        **kwargs,
+    ) -> bytes:
         """Convert text to speech. Returns MP3 or WAV audio bytes."""
         ...
 
@@ -145,11 +153,22 @@ class EdgeTTS(TTSEngine):
         self._pitch = pitch
         logger.info(f"EdgeTTS initialised | voice={voice}")
 
-    async def synthesize(self, text: str) -> bytes:
+    async def synthesize(
+        self,
+        text: str,
+        *,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+        volume: Optional[str] = None,
+        **kwargs,
+    ) -> bytes:
         import edge_tts  # type: ignore
         buf = io.BytesIO()
+        actual_rate = rate or self._rate
+        actual_pitch = pitch or self._pitch
+        actual_volume = volume or "+0%"
         communicate = edge_tts.Communicate(
-            text=text, voice=self._voice, rate=self._rate, pitch=self._pitch
+            text=text, voice=self._voice, rate=actual_rate, pitch=actual_pitch, volume=actual_volume
         )
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
@@ -194,7 +213,15 @@ class ElevenLabsTTS(TTSEngine):
         self._voice_id = voice_id
         logger.info(f"ElevenLabsTTS initialised | voice={voice_id[:8]}…")
 
-    async def synthesize(self, text: str) -> bytes:
+    async def synthesize(
+        self,
+        text: str,
+        *,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+        volume: Optional[str] = None,
+        **kwargs,
+    ) -> bytes:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self._sync_synthesize, text)
 
@@ -238,64 +265,69 @@ class PiperTTS(TTSEngine):
         1. Download piper.exe from https://github.com/rhasspy/piper/releases
         2. Download en_GB-alan-medium.onnx from the same releases page
         3. Place both in <project_root>/data/tts_cache/
-
-    Voice quality is lower than Edge TTS but entirely offline.
-    Activates automatically when both cloud engines fail,
-    or set JARVIS_TTS_ENGINE=piper for always-offline mode.
-
-    Sourced from old tts_engine.py — added as a proper TTSEngine subclass.
     """
 
     def __init__(
         self,
-        exe_path:   Path = PIPER_EXE,
-        model_path: Path = PIPER_MODEL,
+        piper_exe:   Path = PIPER_EXE,
+        model_path:  Path = PIPER_MODEL,
+        speaker_id:  int  = 0,
     ) -> None:
         super().__init__()
-        self._exe   = exe_path
-        self._model = model_path
+        self._exe        = piper_exe
+        self._model      = model_path
+        self._speaker_id = speaker_id
 
-        if not self._exe.exists():
-            logger.warning(
-                f"Piper executable not found at {self._exe}. "
-                f"Download from https://github.com/rhasspy/piper/releases "
-                f"and place piper.exe in data/tts_cache/"
-            )
-        if not self._model.exists():
-            logger.warning(
-                f"Piper voice model not found at {self._model}. "
-                f"Download en_GB-alan-medium.onnx from the same releases page."
-            )
-        if self._exe.exists() and self._model.exists():
-            logger.info("PiperTTS initialised (offline mode ready)")
+        if self.is_available:
+            logger.info(f"PiperTTS initialised | model={model_path.name}")
+        else:
+            logger.info("PiperTTS not available (exe or model missing) — will fallback.")
 
     @property
     def is_available(self) -> bool:
         return self._exe.exists() and self._model.exists()
 
-    async def synthesize(self, text: str) -> bytes:
+    async def synthesize(
+        self,
+        text: str,
+        *,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+        volume: Optional[str] = None,
+        **kwargs,
+    ) -> bytes:
         if not self.is_available:
             raise RuntimeError(
-                "Piper TTS not available — exe or model missing. "
-                "See data/tts_cache/ README."
+                f"Piper TTS not installed. Place piper.exe and model in "
+                f"{self._exe.parent}"
             )
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._sync_synthesize, text)
+
+    def _sync_synthesize(self, text: str) -> bytes:
+        import subprocess
+
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
             tmp_wav = f.name
 
         try:
-            proc = await asyncio.create_subprocess_exec(
+            cmd = [
                 str(self._exe),
-                "--model",       str(self._model),
+                "--model",  str(self._model),
                 "--output_file", tmp_wav,
-                stdin  = asyncio.subprocess.PIPE,
-                stdout = asyncio.subprocess.PIPE,
-                stderr = asyncio.subprocess.PIPE,
+                "--speaker", str(self._speaker_id),
+            ]
+            result = subprocess.run(
+                cmd,
+                input=text.encode("utf-8"),
+                capture_output=True,
+                timeout=30,
             )
-            _, stderr = await asyncio.wait_for(
-                proc.communicate(input=text.encode("utf-8")), timeout=30
-            )
-            if stderr:
-                logger.debug(f"Piper stderr: {stderr.decode()[:200]}")
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"Piper process failed (code {result.returncode}): "
+                    f"{result.stderr.decode()}"
+                )
 
             wav_path = Path(tmp_wav)
             if wav_path.exists() and wav_path.stat().st_size > 0:
@@ -332,10 +364,18 @@ class HybridTTS(TTSEngine):
         self._secondary = secondary
         self._tertiary  = tertiary
 
-    async def synthesize(self, text: str) -> bytes:
+    async def synthesize(
+        self,
+        text: str,
+        *,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+        volume: Optional[str] = None,
+        **kwargs,
+    ) -> bytes:
         for engine in self._engines():
             try:
-                return await engine.synthesize(text)
+                return await engine.synthesize(text, rate=rate, pitch=pitch, volume=volume, **kwargs)
             except Exception as exc:
                 logger.warning(
                     f"{type(engine).__name__} failed ({exc}) — "

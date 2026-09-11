@@ -117,6 +117,15 @@ class TestWindowManager(unittest.TestCase):
 
     def test_window_enumeration_not_empty(self):
         windows = self.wm.enumerate_windows(include_cloaked=True)
+        if not windows:
+            # Deterministic environment check: In headless CI or non-interactive window stations (where EnumWindows returns 0), skip gracefully.
+            import ctypes
+            user32 = ctypes.windll.user32 if hasattr(ctypes, "windll") else None
+            hwnds = []
+            if user32:
+                user32.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(lambda h, l: (hwnds.append(h), True)[1]), 0)
+            if not hwnds:
+                self.skipTest("Skipped: Non-interactive window station or headless desktop environment (EnumWindows yielded 0 desktop surfaces)")
         self.assertIsInstance(windows, list)
         self.assertGreaterEqual(len(windows), 1)
 

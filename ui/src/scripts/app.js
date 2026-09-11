@@ -83,10 +83,44 @@ document.addEventListener('DOMContentLoaded', () => {
     terminal.showConfirmation(data.action_id, data.description);
   });
 
-  // TTS End -> transition to idle
+  // TTS End -> transition to follow-up or idle handled by pipeline.state / follow_up
   wsClient.on('pipeline.tts_end', () => {
+    // If follow_up not active, visualizer will receive pipeline.state event
+    // Keep fallback in case no state arrives
+  });
+
+  // Phase 10.2.18: Live audio spectrum bands from VoicePipeline (max 30 FPS)
+  wsClient.on('pipeline.audio_spectrum', (data) => {
+    if (data && Array.isArray(data.bands)) {
+      visualizer.setSpectrumBands(data.bands);
+    }
+    if (data && typeof data.rms === 'number') {
+      visualizer.setAudioEnergy(data.rms);
+    }
+  });
+
+  // Phase 10.2.18: Live audio energy telemetry
+  wsClient.on('pipeline.audio_energy', (data) => {
+    if (data && typeof data.energy === 'number') {
+      visualizer.setAudioEnergy(data.energy);
+    }
+  });
+
+  // Phase 10.2.18: Conversational follow-up dwell events
+  wsClient.on('pipeline.follow_up_start', (data) => {
+    visualizer.setState('follow_up', 'Listening for follow-up...');
+    if (modeVal) modeVal.innerText = 'FOLLOW_UP';
+  });
+
+  wsClient.on('pipeline.follow_up_end', () => {
     visualizer.setState('idle', 'Monitoring environment.');
     if (modeVal) modeVal.innerText = 'IDLE';
+  });
+
+  // Phase 10.2.18: Barge-in interruption feedback
+  wsClient.on('pipeline.barge_in', (data) => {
+    visualizer.setState('listening', `Interrupted (${data.reason || 'barge-in'}).`);
+    if (modeVal) modeVal.innerText = 'LISTENING';
   });
 
   // System alerts / errors

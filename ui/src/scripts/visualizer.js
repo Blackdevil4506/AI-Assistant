@@ -11,9 +11,10 @@ export class HUDVisualizer {
     if (!this.canvas) return;
     this.ctx = this.canvas.getContext('2d');
 
-    this.state = 'idle'; // 'idle' | 'listening' | 'thinking' | 'speaking' | 'error'
+    this.state = 'idle'; // 'idle' | 'listening' | 'thinking' | 'speaking' | 'follow_up' | 'error'
     this.time = 0;
-    this.audioEnergy = 0.2; // Simulated or live audio intensity [0..1]
+    this.audioEnergy = 0.08; // Real-time RMS acoustic energy [0..1]
+    this.spectrumBands = new Array(16).fill(0.0); // Real-time 16 logarithmic FFT bands
     this.rotationAngle = 0;
     this.animationFrameId = null;
 
@@ -58,7 +59,13 @@ export class HUDVisualizer {
   }
 
   setAudioEnergy(val) {
-    this.audioEnergy = Math.max(0.05, Math.min(1.0, val));
+    this.audioEnergy = Math.max(0.02, Math.min(1.0, val));
+  }
+
+  setSpectrumBands(bands) {
+    if (Array.isArray(bands) && bands.length > 0) {
+      this.spectrumBands = bands;
+    }
   }
 
   start() {
@@ -107,6 +114,9 @@ export class HUDVisualizer {
       case 'speaking':
         this.renderSpeakingState(ctx, primary, bright);
         break;
+      case 'follow_up':
+        this.renderFollowUpState(ctx, primary, bright);
+        break;
       case 'error':
         this.renderErrorState(ctx);
         break;
@@ -119,153 +129,49 @@ export class HUDVisualizer {
     this.animationFrameId = requestAnimationFrame(this.render);
   }
 
-  // ── IDLE STATE: Gentle breathing reactor core + harmonic wave ──────────────
-  renderIdleState(ctx, primary, bright) {
+  // ── FOLLOW_UP STATE: Attentive pulsating reactor waiting for user speech ──
+  renderFollowUpState(ctx, primary, bright) {
     const cx = this.centerX;
     const cy = this.centerY;
-    const baseR = 120 + Math.sin(this.time * 1.5) * 8;
+    const baseR = 125 + Math.sin(this.time * 3.5) * 6;
 
-    // Outer subtle ring
     ctx.save();
-    ctx.strokeStyle = primary;
-    ctx.lineWidth = 1.5;
-    ctx.globalAlpha = 0.4;
+    // Glowing active aura
+    ctx.strokeStyle = bright;
+    ctx.lineWidth = 2.5;
+    ctx.globalAlpha = 0.75 + Math.sin(this.time * 4) * 0.2;
     ctx.beginPath();
-    ctx.arc(cx, cy, baseR + 40, 0, Math.PI * 2);
+    ctx.arc(cx, cy, baseR + 25, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Arc segments
-    ctx.globalAlpha = 0.7;
-    ctx.lineWidth = 3;
-    const count = 8;
+    // Segmented ring
+    const count = 12;
     for (let i = 0; i < count; i++) {
-      const start = (i * Math.PI * 2) / count + this.time * 0.2;
+      const start = (i * Math.PI * 2) / count + this.time * 0.6;
       const end = start + Math.PI / count;
       ctx.beginPath();
       ctx.arc(cx, cy, baseR, start, end);
       ctx.stroke();
     }
-
-    // Core glow
-    const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, baseR * 0.7);
-    grad.addColorStop(0, bright);
-    grad.addColorStop(0.5, primary);
-    grad.addColorStop(1, 'transparent');
-    ctx.fillStyle = grad;
-    ctx.globalAlpha = 0.35 + Math.sin(this.time * 2) * 0.1;
-    ctx.beginPath();
-    ctx.arc(cx, cy, baseR * 0.7, 0, Math.PI * 2);
-    ctx.fill();
     ctx.restore();
   }
 
-  // ── LISTENING STATE: High sensitivity sonic ripples & acoustic arcs ────────
-  renderListeningState(ctx, primary, bright) {
-    const cx = this.centerX;
-    const cy = this.centerY;
-    const baseR = 130;
-
-    ctx.save();
-    // Radiating sound rings
-    for (let r = 0; r < 4; r++) {
-      const radius = baseR + ((this.time * 80 + r * 50) % 180);
-      const alpha = Math.max(0, 1 - (radius - baseR) / 180);
-      ctx.strokeStyle = bright;
-      ctx.lineWidth = 2;
-      ctx.globalAlpha = alpha * 0.6;
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    // High-frequency circular waveform
-    ctx.strokeStyle = primary;
-    ctx.lineWidth = 3;
-    ctx.globalAlpha = 0.9;
-    ctx.beginPath();
-    const points = 120;
-    for (let i = 0; i <= points; i++) {
-      const angle = (i / points) * Math.PI * 2;
-      const noise = Math.sin(angle * 12 + this.time * 8) * 14 * this.audioEnergy;
-      const r = baseR + noise;
-      const x = cx + Math.cos(angle) * r;
-      const y = cy + Math.sin(angle) * r;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // ── THINKING STATE: Rotating orbital calculation rings with data dots ──────
-  renderThinkingState(ctx, primary, bright) {
-    const cx = this.centerX;
-    const cy = this.centerY;
-    const baseR = 140;
-
-    ctx.save();
-    // Fast rotating segmented dial
-    this.rotationAngle += 0.03;
-    ctx.strokeStyle = bright;
-    ctx.lineWidth = 4;
-    ctx.globalAlpha = 0.8;
-
-    for (let i = 0; i < 6; i++) {
-      const start = (i * Math.PI * 2) / 6 + this.rotationAngle;
-      const end = start + Math.PI / 12;
-      ctx.beginPath();
-      ctx.arc(cx, cy, baseR, start, end);
-      ctx.stroke();
-    }
-
-    // Counter-rotating inner ring with ticker marks
-    ctx.strokeStyle = primary;
-    ctx.lineWidth = 2;
-    ctx.globalAlpha = 0.5;
-    const innerR = baseR - 35;
-    const ticks = 36;
-    for (let i = 0; i < ticks; i++) {
-      const angle = (i * Math.PI * 2) / ticks - this.rotationAngle * 0.8;
-      const x1 = cx + Math.cos(angle) * (innerR - 6);
-      const y1 = cy + Math.sin(angle) * (innerR - 6);
-      const x2 = cx + Math.cos(angle) * (innerR + 6);
-      const y2 = cy + Math.sin(angle) * (innerR + 6);
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-    }
-
-    // Orbiting particle points
-    const pCount = 5;
-    for (let p = 0; p < pCount; p++) {
-      const pAngle = this.rotationAngle * 1.5 + (p * Math.PI * 2) / pCount;
-      const pr = baseR + 25;
-      const px = cx + Math.cos(pAngle) * pr;
-      const py = cy + Math.sin(pAngle) * pr;
-      ctx.fillStyle = bright;
-      ctx.globalAlpha = 0.9;
-      ctx.beginPath();
-      ctx.arc(px, py, 4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  // ── SPEAKING STATE: Radial audio equalizer bars oscillating in rhythm ──────
+  // ── SPEAKING STATE: Radial audio equalizer bars oscillating in rhythm with live FFT ──────
   renderSpeakingState(ctx, primary, bright) {
     const cx = this.centerX;
     const cy = this.centerY;
     const baseR = 110;
     const bars = 64;
+    const bands = this.spectrumBands;
 
     ctx.save();
     for (let i = 0; i < bars; i++) {
       const angle = (i / bars) * Math.PI * 2 + this.time * 0.1;
-      // Synthesize rhythmic speech energy
-      const freq = Math.sin(i * 0.6 + this.time * 10) * Math.cos(i * 0.3 - this.time * 6);
-      const barLen = 15 + Math.abs(freq) * 70 * this.audioEnergy;
+
+      // Map 64 visual bars across 16 FFT frequency bands with acoustic energy
+      const bandIdx = Math.floor((i % 32) / 2);
+      const bandVal = (bands && bands[bandIdx] !== undefined) ? bands[bandIdx] : this.audioEnergy;
+      const barLen = 10 + Math.max(0, bandVal * 95) + (this.audioEnergy * 30);
 
       const x1 = cx + Math.cos(angle) * baseR;
       const y1 = cy + Math.sin(angle) * baseR;
@@ -281,10 +187,10 @@ export class HUDVisualizer {
       ctx.stroke();
     }
 
-    // Pulsing speech core
-    const coreR = baseR * 0.7 + Math.sin(this.time * 12) * 6;
+    // Pulsing speech core driven by real-time audio energy
+    const coreR = baseR * 0.7 + (this.audioEnergy * 18);
     ctx.strokeStyle = bright;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.5;
     ctx.globalAlpha = 0.9;
     ctx.beginPath();
     ctx.arc(cx, cy, coreR, 0, Math.PI * 2);

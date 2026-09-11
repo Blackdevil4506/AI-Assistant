@@ -1,14 +1,17 @@
 """
-jarvis/voice/pipeline.py  (enhanced)
-──────────────────────────────────────
-Full-duplex voice pipeline — state machine orchestrating all voice components.
+jarvis/voice/pipeline.py  (enhanced Phase 10.2.18)
+──────────────────────────────────────────────────
+Full-duplex conversational voice pipeline — state machine orchestrating all voice components.
 
-New additions vs previous build (sourced from old voice/voice_session.py):
-  • Sleep / wake mode  — pipeline goes dormant on kill phrase, wakes on command
-  • Kill phrases       — "Jarvis kill yourself" stops services gracefully
-  • Mute / unmute      — relay to TTS engine; pipeline keeps running
-  • Mobile audio       — process_mobile_audio() for Android mic chunks
-  • GPU scheduler      — acquires STT slot before local transcription
+Phase 10.2.18 Conversational Voice Intelligence & Full-Duplex Architecture:
+  • Non-blocking interruptible audio playback (subordinate InterruptiblePlayback) with <50ms cut-off
+  • Full-duplex microphone surveillance during SPEAKING
+  • Multi-modal barge-in (Wake phrases + Interruption keywords + Confidence acoustic speech)
+  • Self-speech acoustic protection & output reference gating
+  • Conversational follow-up dwell window (4–6s) for natural multi-turn dialogue without wake-word repetition
+  • Subordinate SpectrumAnalyzer emitting 16-band FFT and RMS energy @ <= 30 FPS over WebSocket
+  • Adaptive vocal delivery (standard, quiet, whisper/hushed) reflecting user activity & delivery policies
+  • Workstation lock privacy gate (no TTS, no barge-in, zero cloud leakage)
 """
 from __future__ import annotations
 
@@ -18,10 +21,22 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Callable, List, Optional, TYPE_CHECKING
+from typing import Callable, List, Optional, Set, TYPE_CHECKING
 
 import numpy as np
 import sounddevice as sd  # type: ignore
+
+from jarvis.voice.audio_playback import InterruptiblePlayback
+from jarvis.voice.spectrum_analyzer import SpectrumAnalyzer
+
+
+def is_workstation_locked() -> bool:
+    """Helper to safely query workstation lock state without circular imports."""
+    try:
+        from jarvis.runtime.daily_rhythm import is_workstation_locked as _lock_fn
+        return _lock_fn()
+    except Exception:
+        return False
 
 if TYPE_CHECKING:
     from jarvis.core.config import VoiceConfig
@@ -42,7 +57,8 @@ class PipelineState(str, Enum):
     TRANSCRIBING = "transcribing"
     THINKING     = "thinking"
     SPEAKING     = "speaking"
-    SLEEPING     = "sleeping"   # NEW — dormant, wake word still monitored
+    FOLLOW_UP    = "follow_up"   # Conversational follow-up dwell window
+    SLEEPING     = "sleeping"    # Dormant, wake word still monitored
     ERROR        = "error"
 
 
@@ -65,10 +81,11 @@ class PipelineContext:
 
     @property
     def is_busy(self) -> bool:
-        return self.state not in (PipelineState.IDLE, PipelineState.SLEEPING)
+        # Note: FOLLOW_UP is conversational but ready to capture immediate speech
+        return self.state in (PipelineState.LISTENING, PipelineState.TRANSCRIBING, PipelineState.THINKING)
 
 
-# ── Kill / sleep phrase lists ──────────────────────────────────────────────────
+# ── Kill / sleep / interruption phrase lists ───────────────────────────────────
 
 _KILL_PHRASES = {
     "jarvis kill yourself",
@@ -91,20 +108,31 @@ _WAKE_PHRASES = {
     "jarvis i need you",
 }
 
+_INTERRUPTION_KEYWORDS = {
+    "stop",
+    "wait",
+    "hold on",
+    "cancel",
+    "quiet",
+    "shut up",
+    "halt",
+    "enough",
+}
+
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
 
 class VoicePipeline:
     """
-    Full-duplex voice pipeline.
+    Full-duplex conversational voice pipeline.
 
-    Usage:
-        pipeline = VoicePipeline(cfg, bus)
-        pipeline.set_response_handler(agent.handle)
-        await pipeline.start()
+    Sole voice interaction authority coordinating microphone capture,
+    VAD, wake word detection, STT transcription, thinking, and
+    non-blocking interruptible TTS output.
     """
 
     _PRE_ROLL_CHUNKS = 6   # ~200 ms of audio kept before wake word fires
+    SPECTRUM_MIN_INTERVAL_S = 0.033  # Max 30 FPS for WebSocket HUD emissions
 
     def __init__(self, cfg: "VoiceConfig", bus: "EventBus") -> None:
         self._cfg     = cfg
@@ -119,6 +147,7 @@ class VoicePipeline:
         self._is_sleeping  = False
         self._is_muted     = False
         self._last_wake_ts = 0.0
+        self._running      = False
 
         # Sub-engines (lazy-initialised)
         self._wake: Optional["WakeWordEngine"] = None
@@ -132,8 +161,24 @@ class VoicePipeline:
         # Agent callback
         self._response_handler: Optional[Callable] = None
 
-        # Interrupt flag (checked by speak loop)
-        self._interrupt = asyncio.Event()
+        # Subordinate components
+        self._spectrum_analyzer = SpectrumAnalyzer(sample_rate=self._cfg.sample_rate)
+        self._playback = InterruptiblePlayback(
+            on_audio_chunk=self._on_playback_audio_chunk,
+            default_sample_rate=self._cfg.sample_rate,
+        )
+
+        # Conversational dwell settings
+        self._dwell_s: float = getattr(cfg, "follow_up_dwell_s", 5.0)
+        self._dwell_task: Optional[asyncio.Task] = None
+
+        # Barge-in settings & self-speech tracking
+        self._last_barge_in_latency_ms: float = 0.0
+        self._last_barge_in_metrics: dict = {}
+        self._last_spectrum_emit_ts: float = 0.0
+        self._recent_playback_energy: float = 0.0
+        self._speech_started_ts: float = 0.0
+        self._last_speech_barge_in_ts: float = 0.0
 
         # Main loop reference
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -145,28 +190,75 @@ class VoicePipeline:
         self._response_handler = handler
 
     async def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
         self._loop = asyncio.get_running_loop()
         await self._init_engines()
         self._open_mic_stream()
         logger.info(
-            f"VoicePipeline ONLINE | "
+            f"VoicePipeline ONLINE (Full-Duplex) | "
             f"wake={self._cfg.wake_engine}  "
             f"stt={self._cfg.stt_engine}  "
-            f"tts={self._cfg.tts_engine}"
+            f"tts={self._cfg.tts_engine}  "
+            f"dwell={self._dwell_s}s"
         )
-        await self._run_loop()
+        self._loop.create_task(self._run_loop(), name="voice_pipeline_run_loop")
 
     async def stop(self) -> None:
         logger.info("VoicePipeline shutting down…")
-        if self._stream:
-            self._stream.stop()
-            self._stream.close()
-        if self._wake:
-            self._wake.stop()
+        self._running = False
+        self._cancel_dwell_timer()
+        self.interrupt()
+        self._ctx.transition(PipelineState.IDLE)
+        await self._emit_state()
 
-    async def speak(self, text: str) -> None:
-        """Directly trigger TTS (for proactive announcements)."""
-        await self._do_speak(text)
+        if self._stream:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+
+        if self._wake:
+            try:
+                self._wake.stop()
+            except Exception:
+                pass
+
+    def interrupt(self, t_detect: Optional[float] = None) -> float:
+        """
+        Instant barge-in cancellation. Aborts active TTS audio immediately.
+        Instruments complete path: detection -> request -> PortAudio cessation.
+        Target: < 50ms latency. Returns elapsed detection-to-stop latency in ms.
+        """
+        latency_ms = self._playback.interrupt(t_detect=t_detect)
+        self._last_barge_in_latency_ms = latency_ms
+        self._last_barge_in_metrics = dict(self._playback.last_barge_in_metrics)
+        if self._tts:
+            try:
+                self._tts._set_interrupt(True)
+            except Exception:
+                pass
+        return latency_ms
+
+    def set_follow_up_dwell(self, seconds: float) -> None:
+        """Configure conversational follow-up dwell window (typically 4-6s)."""
+        self._dwell_s = max(0.0, float(seconds))
+
+    def is_in_follow_up(self) -> bool:
+        """Returns True if the pipeline is actively dwelling in FOLLOW_UP state."""
+        return self._ctx.state == PipelineState.FOLLOW_UP
+
+    async def _set_state(self, new_state: PipelineState) -> None:
+        """Explicit state transition helper."""
+        self._ctx.transition(new_state)
+        await self._emit_state()
+
+    async def speak(self, text: str, *, rate: Optional[str] = None, pitch: Optional[str] = None, volume: Optional[str] = None) -> None:
+        """Directly trigger TTS with optional vocal modulation (for proactive announcements)."""
+        await self._do_speak(text, rate=rate, pitch=pitch, volume=volume)
 
     # ── Sleep / wake / mute ───────────────────────────────────────────────
 
@@ -174,6 +266,8 @@ class VoicePipeline:
         """Enter sleep mode — mic stays open for wake phrase, all else ignored."""
         if self._is_sleeping:
             return
+        self._cancel_dwell_timer()
+        self.interrupt()
         self._is_sleeping = True
         self._ctx.transition(PipelineState.SLEEPING)
         await self._emit_state()
@@ -193,6 +287,7 @@ class VoicePipeline:
     def mute(self) -> None:
         """Silence TTS output without stopping the pipeline."""
         self._is_muted = True
+        self.interrupt()
         if self._tts:
             self._tts.mute()
         logger.info("Pipeline muted (TTS silenced).")
@@ -244,28 +339,64 @@ class VoicePipeline:
                 self._pre_roll.pop(0)
             try:
                 loop.call_soon_threadsafe(self._chunk_q.put_nowait, chunk)
-            except asyncio.QueueFull:
+            except (asyncio.QueueFull, AttributeError):
                 pass
 
-        self._stream = sd.InputStream(
-            samplerate=self._cfg.sample_rate,
-            channels=1,
-            dtype="int16",
-            blocksize=self._cfg.chunk_frames,
-            device=self._cfg.input_device_index,
-            callback=_cb,
-        )
-        self._stream.start()
-        logger.info(
-            f"Mic stream open | "
-            f"device={self._cfg.input_device_index or 'default'}  "
-            f"rate={self._cfg.sample_rate} Hz"
-        )
+        try:
+            self._stream = sd.InputStream(
+                samplerate=self._cfg.sample_rate,
+                channels=1,
+                dtype="int16",
+                blocksize=self._cfg.chunk_frames,
+                device=self._cfg.input_device_index,
+                callback=_cb,
+            )
+            self._stream.start()
+            logger.info(
+                f"Mic stream open | "
+                f"device={self._cfg.input_device_index or 'default'}  "
+                f"rate={self._cfg.sample_rate} Hz"
+            )
+        except Exception as exc:
+            logger.warning(f"[VoicePipeline] Failed to open microphone stream: {exc}")
+            self._stream = None
 
     # ── Wake word callback ────────────────────────────────────────────────
 
     def _on_wake_word_detected(self, result: "WakeResult") -> None:
         now = time.monotonic()
+
+        # Check workstation lock privacy boundary
+        if is_workstation_locked():
+            logger.debug("[VoicePipeline] Wake word ignored: Workstation is locked.")
+            return
+
+        # Barge-in during SPEAKING
+        if self._ctx.state == PipelineState.SPEAKING:
+            # Wake-word during speech arbitration:
+            # Wake word is distinct from JARVIS's voice, but verify confidence threshold if provided
+            score = getattr(result, "score", 1.0)
+            if score < 0.55:
+                logger.debug(f"[VoicePipeline] Wake barge-in ignored due to low confidence: {score:.2f}")
+                return
+
+            t_detect = getattr(result, "timestamp", None) or now
+            logger.info(f"[VoicePipeline] Wake-word barge-in triggered: '{result.keyword}' (score={score:.2f})")
+            latency_ms = self.interrupt(t_detect=t_detect)
+            self._loop.create_task(
+                self._bus.emit(
+                    "pipeline.barge_in",
+                    reason="wake_word",
+                    keyword=result.keyword,
+                    latency_ms=latency_ms,
+                    metrics=self._last_barge_in_metrics,
+                )
+            )
+            self._last_wake_ts = now
+            if self._loop:
+                self._loop.create_task(self._do_wake_sequence(barge_in=True))
+            return
+
         if self._ctx.is_busy:
             return
         if now - self._last_wake_ts < self._cfg.wake_cooldown_s:
@@ -279,34 +410,134 @@ class VoicePipeline:
     # ── Main drain loop ───────────────────────────────────────────────────
 
     async def _run_loop(self) -> None:
-        while True:
+        while self._running:
             try:
                 chunk = await asyncio.wait_for(self._chunk_q.get(), timeout=0.5)
             except asyncio.TimeoutError:
                 continue
 
-            if self._ctx.state == PipelineState.IDLE:
-                pcm = chunk.astype(np.int16).tobytes()
-                self._wake.process_audio(pcm)
-            elif self._ctx.state == PipelineState.SLEEPING:
-                # Even when sleeping, feed wake engine to detect wake-up phrase
-                pcm = chunk.astype(np.int16).tobytes()
-                self._wake.process_audio(pcm)
+            pcm = chunk.astype(np.int16).tobytes()
+
+            # Emit live microphone audio spectrum if not currently outputting TTS
+            if self._ctx.state != PipelineState.SPEAKING:
+                self._emit_spectrum(pcm, source="mic")
+
+            # Evaluate state-dependent audio processing
+            if self._ctx.state in (PipelineState.IDLE, PipelineState.SLEEPING):
+                if self._wake:
+                    self._wake.process_audio(pcm)
+
+            elif self._ctx.state == PipelineState.FOLLOW_UP:
+                # In FOLLOW_UP, any valid human speech immediately starts listening turn
+                if self._vad and self._vad.is_speech(pcm, self._cfg.sample_rate):
+                    logger.info("[VoicePipeline] Speech detected in FOLLOW_UP — starting new turn without wake word")
+                    self._cancel_dwell_timer()
+                    self._ctx.transition(PipelineState.LISTENING)
+                    await self._emit_state()
+                    asyncio.create_task(self._do_collect_and_transcribe())
+                elif self._wake:
+                    # Wake word can also fire
+                    self._wake.process_audio(pcm)
+
+            elif self._ctx.state == PipelineState.SPEAKING:
+                # Full-duplex barge-in surveillance during TTS playback
+                await self._check_speaking_barge_in(pcm, chunk)
+
+    # ── Full-duplex Barge-In Surveillance ─────────────────────────────────
+
+    async def _check_speaking_barge_in(self, pcm: bytes, chunk: np.ndarray) -> None:
+        """
+        Multi-signal full-duplex arbitration while SPEAKING:
+        - playback state/reference (is_playing, recent playback energy)
+        - VAD confidence / speech presence
+        - wake-word confidence
+        - cooldown / debounce (ignores transients within initial 150ms of speech output)
+        - playback energy vs microphone energy dynamic ratio
+
+        Acceptance targets:
+        - No self-interruption loops from JARVIS's own acoustic echo
+        - User "stop" / wake interruption remains reliably detectable
+        """
+        if is_workstation_locked():
+            return
+
+        t_now = time.monotonic()
+
+        # 1. Wake word evaluation (processed by wake engine; wake word is phonetically distinct)
+        if self._wake:
+            self._wake.process_audio(pcm)
+
+        # 2. VAD confidence & speech presence
+        if not self._vad:
+            return
+
+        is_speech = self._vad.is_speech(pcm, self._cfg.sample_rate)
+        if not is_speech:
+            return
+
+        # Debounce: avoid interruption within first 120ms of speech playback initiation
+        if self._speech_started_ts > 0 and (t_now - self._speech_started_ts) < 0.12:
+            return
+
+        # Cooldown between acoustic speech barge-in triggers to prevent self-interruption loops
+        if (t_now - self._last_speech_barge_in_ts) < 0.80:
+            return
+
+        # Calculate microphone input energy
+        mic_rms, _ = self._spectrum_analyzer.analyze(pcm)
+
+        # Playback energy reference
+        playback_energy = self._recent_playback_energy
+        playback_active = self._playback.is_playing
+
+        # Multi-signal arbitration:
+        # Case A: Self-Speech Echo Protection
+        # When speakers are active without headphones, mic picks up echo.
+        # If mic energy is dominated by or comparable to speaker output, suppress barge-in.
+        if playback_active and playback_energy > 0.05:
+            # Echo boundary: mic_rms must exceed playback_energy * 1.30 to prove external user voice
+            if mic_rms < (playback_energy * 1.30):
+                return
+            # Minimum absolute mic threshold to prevent room background noise from breaking in
+            if mic_rms < 0.35:
+                return
+        elif playback_active and playback_energy <= 0.05:
+            # TTS is in soft passage or paused frame; user voice needs to exceed noise floor
+            if mic_rms < 0.25:
+                return
+
+        # Case B: Verified User Acoustic Break-in
+        t_detect = t_now
+        logger.info(
+            f"[VoicePipeline] Acoustic speech barge-in triggered "
+            f"(mic_rms={mic_rms:.2f}, playback_energy={playback_energy:.2f})"
+        )
+        self._last_speech_barge_in_ts = t_now
+        latency_ms = self.interrupt(t_detect=t_detect)
+        await self._bus.emit(
+            "pipeline.barge_in",
+            reason="acoustic_speech",
+            keyword="voice",
+            latency_ms=latency_ms,
+            metrics=self._last_barge_in_metrics,
+        )
+        self._ctx.transition(PipelineState.LISTENING)
+        await self._emit_state()
+        asyncio.create_task(self._do_collect_and_transcribe())
 
     # ── Wake → Listening ──────────────────────────────────────────────────
 
-    async def _do_wake_sequence(self) -> None:
-        # If sleeping, only respond to explicit wake phrases
-        if self._is_sleeping:
-            # Will be checked after transcription
-            pass
-
+    async def _do_wake_sequence(self, barge_in: bool = False) -> None:
+        self._cancel_dwell_timer()
         self._ctx.transition(PipelineState.LISTENING)
         await self._emit_state()
 
-        if self._cfg.sounds_enabled:
+        if self._cfg.sounds_enabled and not barge_in:
             await self._play_sound_file(self._cfg.wake_sound)
 
+        await self._do_collect_and_transcribe()
+
+    async def _do_collect_and_transcribe(self) -> None:
         utterance_pcm = await self._collect_utterance()
 
         if utterance_pcm is None:
@@ -330,7 +561,7 @@ class VoicePipeline:
         recording_start = time.monotonic()
         heard_speech    = False
 
-        while True:
+        while self._running:
             elapsed = time.monotonic() - recording_start
             if elapsed > self._cfg.max_record_s:
                 break
@@ -344,7 +575,7 @@ class VoicePipeline:
 
             frames.append(chunk)
             pcm       = chunk.astype(np.int16).tobytes()
-            is_speech = self._vad.is_speech(pcm, self._cfg.sample_rate)
+            is_speech = self._vad.is_speech(pcm, self._cfg.sample_rate) if self._vad else True
 
             if is_speech:
                 heard_speech    = True
@@ -369,11 +600,16 @@ class VoicePipeline:
     # ── Transcription ─────────────────────────────────────────────────────
 
     async def _do_transcription(self, audio: bytes) -> None:
+        if is_workstation_locked():
+            logger.debug("[VoicePipeline] Transcription aborted: Workstation locked.")
+            self._ctx.transition(PipelineState.IDLE)
+            await self._emit_state()
+            return
+
         self._ctx.transition(PipelineState.TRANSCRIBING)
         await self._emit_state()
 
         try:
-            # Use GPU scheduler if available (prevents STT + LLM VRAM clash)
             try:
                 from jarvis.core.gpu_scheduler import gpu_scheduler
                 async with gpu_scheduler.stt_context():
@@ -402,21 +638,16 @@ class VoicePipeline:
         if self._is_sleeping:
             if any(wp in text.lower() for wp in _WAKE_PHRASES):
                 await self.wake()
-                from jarvis.voice.tts import TTSEngine
-                await self._do_speak(
-                    f"I'm back, {getattr(self._cfg, 'user_name', 'sir')}."
-                )
+                await self._do_speak(f"I'm back, {getattr(self._cfg, 'user_name', 'sir')}.")
             else:
                 self._ctx.transition(PipelineState.SLEEPING)
                 await self._emit_state()
             return
 
-        # ── Kill phrases — shut down gracefully ───────────────────────────
+        # ── Kill phrases ──────────────────────────────────────────────────
         if any(kp in text.lower() for kp in _KILL_PHRASES):
             await self._do_speak(
-                f"Shutting down all services, "
-                f"{getattr(self._cfg, 'user_name', 'sir')}. "
-                f"Call my name when you need me."
+                f"Shutting down all services, {getattr(self._cfg, 'user_name', 'sir')}. Call my name when you need me."
             )
             await self._bus.emit("pipeline.kill_requested")
             return
@@ -424,10 +655,18 @@ class VoicePipeline:
         # ── Sleep phrases ─────────────────────────────────────────────────
         if any(sp in text.lower() for sp in _SLEEP_PHRASES):
             await self._do_speak(
-                f"Entering sleep mode, {getattr(self._cfg, 'user_name', 'sir')}. "
-                f"Say 'Jarvis wake up' when you need me."
+                f"Entering sleep mode, {getattr(self._cfg, 'user_name', 'sir')}. Say 'Jarvis wake up' when you need me."
             )
             await self.sleep()
+            return
+
+        # ── Interruption keywords check ("stop", "quiet", "cancel") ───────
+        clean_text = text.lower().strip(".,!?;:")
+        if clean_text in _INTERRUPTION_KEYWORDS:
+            logger.info(f"[VoicePipeline] Interruption keyword acknowledged: '{clean_text}'")
+            self.interrupt()
+            self._ctx.transition(PipelineState.IDLE)
+            await self._emit_state()
             return
 
         # ── Mute toggle ───────────────────────────────────────────────────
@@ -462,16 +701,27 @@ class VoicePipeline:
         if response and response.strip():
             await self._do_speak(response)
         else:
+            self._enter_follow_up_or_idle()
+
+    # ── TTS playback & Adaptive Vocal Delivery ────────────────────────────
+
+    async def _do_speak(
+        self,
+        text: str,
+        *,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+        volume: Optional[str] = None,
+    ) -> None:
+        if is_workstation_locked():
+            logger.info(f"[VoicePipeline] Spoken output suppressed: Workstation locked.")
             self._ctx.transition(PipelineState.IDLE)
             await self._emit_state()
+            return
 
-    # ── TTS playback ──────────────────────────────────────────────────────
-
-    async def _do_speak(self, text: str) -> None:
         if self._is_muted:
             logger.debug(f"TTS muted — skipping: '{text[:60]}'")
-            self._ctx.transition(PipelineState.IDLE)
-            await self._emit_state()
+            self._enter_follow_up_or_idle()
             return
 
         self._ctx.transition(PipelineState.SPEAKING)
@@ -480,27 +730,148 @@ class VoicePipeline:
 
         self._tts._is_speaking = True
         t0 = time.monotonic()
+        completed_normally = False
+
         try:
-            audio_bytes = await self._tts.synthesize(text)
-            await self._play_audio_bytes(audio_bytes)
+            # Capability-aware adaptive vocal delivery
+            # If rate/pitch/volume not explicitly given, check delivery context
+            synth_rate = rate
+            synth_pitch = pitch
+            synth_volume = volume
+
+            try:
+                from jarvis.runtime.launcher import get_service
+                proactivity = get_service("proactivity")
+                if proactivity:
+                    # In whisper mode or studying mode, modulate pitch/rate/volume
+                    if getattr(proactivity, "is_whisper_mode", False) or getattr(proactivity, "is_quiet_mode", False):
+                        synth_rate = synth_rate or "-10%"
+                        synth_pitch = synth_pitch or "-10Hz"
+                        synth_volume = synth_volume or "-40%"
+            except Exception:
+                pass
+
+            audio_bytes = await self._tts.synthesize(
+                text, rate=synth_rate, pitch=synth_pitch, volume=synth_volume
+            )
+            self._speech_started_ts = time.monotonic()
+            completed_normally = await self._playback.play_audio_bytes(audio_bytes)
+
         except Exception as exc:
             logger.error(f"TTS error: {exc}", exc_info=True)
         finally:
             self._tts._is_speaking = False
+            self._recent_playback_energy = 0.0
+            self._speech_started_ts = 0.0
 
-        await self._bus.emit("pipeline.tts_end", duration_s=time.monotonic() - t0)
-        self._ctx.transition(PipelineState.IDLE)
-        await self._emit_state()
+        await self._bus.emit("pipeline.tts_end", duration_s=time.monotonic() - t0, interrupted=not completed_normally)
 
-    # ── Audio playback helpers ─────────────────────────────────────────────
+        # Transition logic
+        if completed_normally:
+            self._enter_follow_up_or_idle()
+        else:
+            # Interrupted / barged-in: handled directly by interrupt() or barge_in caller
+            pass
 
-    async def _play_audio_bytes(self, audio: bytes) -> None:
-        from jarvis.voice.audio_utils import decode_audio
-        loop    = asyncio.get_running_loop()
-        samples, sr = await loop.run_in_executor(None, decode_audio, audio)
-        self._interrupt.clear()
-        await loop.run_in_executor(None, sd.play, samples, sr)
-        await loop.run_in_executor(None, sd.wait)
+    def _resolve_vocal_modulation(self) -> dict:
+        """Helper to resolve active vocal pitch/rate/volume modulation based on context."""
+        mod = {"rate": None, "pitch": None, "volume": None}
+        try:
+            from jarvis.runtime.launcher import get_service
+            proactivity = get_service("proactivity")
+            if proactivity:
+                if getattr(proactivity, "is_whisper_mode", False):
+                    mod["rate"] = "-15%"
+                    mod["pitch"] = "-10Hz"
+                    mod["volume"] = "-35%"
+                elif getattr(proactivity, "is_quiet_mode", False):
+                    mod["rate"] = "-5%"
+                    mod["volume"] = "-25%"
+        except Exception:
+            pass
+        return mod
+
+    def _enter_follow_up_or_idle(self) -> None:
+        """Transitions into FOLLOW_UP dwell window or IDLE."""
+        if self._is_sleeping:
+            self._ctx.transition(PipelineState.SLEEPING)
+            if self._loop:
+                self._loop.create_task(self._emit_state())
+            return
+
+        # If a barge-in already changed state to LISTENING or TRANSCRIBING, do not clobber
+        if self._ctx.state in (PipelineState.LISTENING, PipelineState.TRANSCRIBING):
+            logger.debug(f"[VoicePipeline] Skipping follow_up transition; state is already {self._ctx.state.value}")
+            return
+
+        if self._dwell_s > 0.05:
+            self._ctx.transition(PipelineState.FOLLOW_UP)
+            if self._loop:
+                self._loop.create_task(self._emit_state())
+            self._start_dwell_timer()
+        else:
+            self._ctx.transition(PipelineState.IDLE)
+            if self._loop:
+                self._loop.create_task(self._emit_state())
+
+    # ── Conversational Dwell Timer ────────────────────────────────────────
+
+    def _start_dwell_timer(self) -> None:
+        self._cancel_dwell_timer()
+
+        async def _dwell_worker():
+            try:
+                await self._bus.emit("pipeline.follow_up_start", dwell_s=self._dwell_s)
+                await asyncio.sleep(self._dwell_s)
+                if self._ctx.state == PipelineState.FOLLOW_UP:
+                    logger.info("[VoicePipeline] Conversational follow-up dwell expired -> IDLE")
+                    self._ctx.transition(PipelineState.IDLE)
+                    await self._emit_state()
+                    await self._bus.emit("pipeline.follow_up_end", reason="timeout")
+            except asyncio.CancelledError:
+                pass
+
+        self._dwell_task = asyncio.create_task(_dwell_worker(), name="dwell_timer")
+
+    def _cancel_dwell_timer(self) -> None:
+        if self._dwell_task and not self._dwell_task.done():
+            self._dwell_task.cancel()
+            self._dwell_task = None
+
+    # ── Audio Callback & Spectrum HUD Emission ────────────────────────────
+
+    def _on_playback_audio_chunk(self, chunk: np.ndarray, sr: int) -> None:
+        """Callback from InterruptiblePlayback for outgoing TTS audio."""
+        self._emit_spectrum(chunk, source="tts")
+
+    def _emit_spectrum(self, audio_data: bytes | np.ndarray, source: str) -> None:
+        """Analyzes spectrum and throttles WebSocket emissions to <= 30 FPS."""
+        now = time.monotonic()
+        if now - self._last_spectrum_emit_ts < self.SPECTRUM_MIN_INTERVAL_S:
+            return
+        self._last_spectrum_emit_ts = now
+
+        try:
+            rms, bands = self._spectrum_analyzer.analyze(audio_data)
+            if source == "tts":
+                self._recent_playback_energy = rms
+
+            # Emit via EventBus for WebSocket Hub distribution
+            if self._bus:
+                self._bus.emit_sync(
+                    "pipeline.audio_spectrum",
+                    source  = source,
+                    rms     = rms,
+                    bands   = bands,
+                    energy  = rms,
+                )
+                self._bus.emit_sync(
+                    "pipeline.audio_energy",
+                    source = source,
+                    energy = rms,
+                )
+        except Exception as exc:
+            logger.debug(f"[VoicePipeline] Spectrum emit error: {exc}")
 
     async def _play_sound_file(self, path: Path) -> None:
         if not path.exists():
@@ -509,18 +880,14 @@ class VoicePipeline:
             import soundfile as sf  # type: ignore
             loop = asyncio.get_running_loop()
             data, sr = await loop.run_in_executor(None, sf.read, str(path))
-            await loop.run_in_executor(None, sd.play, data, sr)
-            await loop.run_in_executor(None, sd.wait)
+            await self._playback.play_audio_bytes(path.read_bytes())
         except Exception as exc:
             logger.debug(f"Sound play failed: {exc}")
 
     # ── Mobile audio (Android app) ────────────────────────────────────────
 
     async def process_mobile_audio(self, audio_bytes: bytes) -> None:
-        """
-        Handle raw audio chunks sent from the Android app via WebSocket.
-        Bypasses wake word detection — assumes the app already confirmed intent.
-        """
+        """Handle raw audio chunks sent from the Android app via WebSocket."""
         if not audio_bytes:
             return
         if self._ctx.is_busy:
@@ -549,8 +916,7 @@ class VoicePipeline:
             await self._bus.emit("pipeline.transcript", text=result.text, engine=result.engine)
             await self._do_thinking(result.text)
         else:
-            self._ctx.transition(PipelineState.IDLE)
-            await self._emit_state()
+            self._enter_follow_up_or_idle()
 
     # ── Error recovery ────────────────────────────────────────────────────
 
@@ -594,12 +960,18 @@ class VoicePipeline:
     def is_muted(self) -> bool:
         return self._is_muted
 
+    @property
+    def last_barge_in_latency_ms(self) -> float:
+        return self._last_barge_in_latency_ms
+
     def status_dict(self) -> dict:
         return {
-            "state":      self._ctx.state.value,
-            "keyword":    self._ctx.wake_keyword,
-            "transcript": self._ctx.transcript,
-            "sleeping":   self._is_sleeping,
-            "muted":      self._is_muted,
-            "uptime_s":   time.monotonic() - self._ctx.entered_at,
+            "state":                   self._ctx.state.value,
+            "keyword":                 self._ctx.wake_keyword,
+            "transcript":              self._ctx.transcript,
+            "sleeping":                self._is_sleeping,
+            "muted":                   self._is_muted,
+            "uptime_s":                time.monotonic() - self._ctx.entered_at,
+            "last_barge_in_latency_ms": self._last_barge_in_latency_ms,
+            "dwell_s":                 self._dwell_s,
         }
