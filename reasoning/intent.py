@@ -272,9 +272,11 @@ class IntentClassifier:
         self,
         bus=None,
         llm_call: Optional[LLMCall] = None,
+        situational_coordinator: Optional[Any] = None,
     ) -> None:
-        self._bus      = bus
-        self._llm_call = llm_call
+        self._bus                     = bus
+        self._llm_call                = llm_call
+        self._situational_coordinator = situational_coordinator
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -302,19 +304,38 @@ class IntentClassifier:
             if result.confidence < _FAST_PATH_THRESHOLD and self._llm_call:
                 result = await self._llm_fallback(text, context, hint=result)
 
-        # Bounded On-Demand Perception (Phase 10.2.15)
-        # Trigger ScreenContext if deictic/visual references or GUI-dependent intents are detected
-        # and images have not already been supplied by the user/caller.
+        # Situational Awareness Context Integration (Phase 10.2.16)
+        # 1. Check if situational coordinator has an active live snapshot
+        if self._situational_coordinator and hasattr(self._situational_coordinator, "current_snapshot"):
+            snap = self._situational_coordinator.current_snapshot
+            if snap:
+                sit_summary = snap.to_compact_llm_context()
+                result.entities["situational_awareness"] = snap.to_dict()
+                result.entities["screen_context"] = sit_summary
+                if not context.is_empty():
+                    if not any(sit_summary in str(f) for f in context.relevant_facts):
+                        context.relevant_facts.append(sit_summary)
+                else:
+                    context.relevant_facts = [sit_summary]
+
+        # Bounded On-Demand Perception Escalation (Phase 10.2.15 / 10.2.16)
+        # Escalate to fresh capture if deictic reference or GUI task requires latest visual state
         if not getattr(result, "images", None):
             is_deictic = bool(_DEICTIC_RE.search(text))
             is_gui_dependent = (result.intent in (IntentCategory.SYSTEM_CONTROL, IntentCategory.AUTOMATION) 
                                 and any(kw in text.lower() for kw in ("window", "screen", "button", "app", "ui", "click", "menu", "tab")))
             if is_deictic or is_gui_dependent:
                 try:
-                    from jarvis.agent.perception.screen_context import ScreenContextSynthesizer
-                    from jarvis.agent.perception.uia_inspector import UIAInspector
-                    synth = ScreenContextSynthesizer(uia_inspector=UIAInspector(default_timeout_s=1.5, max_nodes=15))
-                    s_ctx, s_img = synth.capture_context(include_image=False, max_controls=15)
+                    if self._situational_coordinator and hasattr(self._situational_coordinator, "request_tier_2_inspection"):
+                        # Use coordinator's non-blocking UIA escalation if available
+                        s_ctx = await self._situational_coordinator.request_tier_2_inspection(max_controls=15, timeout_s=1.5)
+                        s_img = None
+                    else:
+                        from jarvis.agent.perception.screen_context import ScreenContextSynthesizer
+                        from jarvis.agent.perception.uia_inspector import UIAInspector
+                        synth = ScreenContextSynthesizer(uia_inspector=UIAInspector(default_timeout_s=1.5, max_nodes=15))
+                        s_ctx, s_img = synth.capture_context(include_image=False, max_controls=15)
+
                     if s_ctx and s_ctx.summary_text:
                         # Limit to safe token budget (<500 tokens ~ 2000 chars)
                         summary = s_ctx.summary_text[:2000]

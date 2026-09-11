@@ -122,11 +122,13 @@ class ReasoningEngine:
         confirm:              Optional[ConfirmCallable]  = None,
         max_background_tasks: int                        = 2,
         mission_store:        Optional[Any]              = None,
+        situational_coordinator: Optional[Any]           = None,
     ) -> None:
         self._memory   = memory
         self._bus      = bus
         self._policy   = policy or ReasoningPolicy()
         self._llm_call = llm_call
+        self._situational_coordinator = situational_coordinator
 
         if mission_store is None:
             try:
@@ -138,6 +140,7 @@ class ReasoningEngine:
 
         self._intent_classifier = IntentClassifier(
             bus=bus, llm_call=self._adapt_intent_llm(llm_call),
+            situational_coordinator=situational_coordinator,
         )
         self._planner = TaskPlanner(memory=memory, policy=self._policy, bus=bus)
         self._executor = PlanExecutor(

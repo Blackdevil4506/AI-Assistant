@@ -291,15 +291,20 @@ class JARVISLauncher:
         from jarvis.agent.core import AgentCore
         self._agent = AgentCore(agent_cfg, bus, memory=memory, router=ai_router)
 
+        # ── Perception Layer (Situational Awareness Coordinator) ─────────────
+        from jarvis.agent.perception import SituationalAwarenessCoordinator
+        situational_coord = SituationalAwarenessCoordinator(bus=bus)
+
         # ── Reasoning engine (wired to the agent's own dispatcher and LLM —
         #    ToolDispatcher is never bypassed; no second LLM client is made) ───
         from jarvis.reasoning import ReasoningEngine, ReasoningEngineService
         reasoning = ReasoningEngine(
-            memory    = memory,
-            bus       = bus,
-            llm_call  = self._agent.llm_call,
-            tool_call = self._agent.execute_tool,
-            confirm   = self._agent.confirm,
+            memory                  = memory,
+            bus                     = bus,
+            llm_call                = self._agent.llm_call,
+            tool_call               = self._agent.execute_tool,
+            confirm                 = self._agent.confirm,
+            situational_coordinator = situational_coord,
         )
         self._agent.set_reasoning(reasoning)
 
@@ -322,6 +327,7 @@ class JARVISLauncher:
         # ── Register services in dependency order ─────────────────────────────
         self._sm.register(EventBusService(bus))
         self._sm.register(MemoryLayerService(memory))            # depends_on: event_bus
+        self._sm.register(situational_coord)                     # depends_on: event_bus
         self._sm.register(ai_service)                            # depends_on: event_bus
         self._sm.register(ReasoningEngineService(reasoning))     # depends_on: event_bus, memory_layer
         self._sm.register(AgentCoreService(self._agent))         # depends_on: event_bus, memory_layer, ai_provider,
