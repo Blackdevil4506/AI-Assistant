@@ -295,6 +295,14 @@ class JARVISLauncher:
         from jarvis.agent.perception import SituationalAwarenessCoordinator
         situational_coord = SituationalAwarenessCoordinator(bus=bus)
 
+        # ── Adaptive Context Synthesizer (Phase 10.2.17) ──────────────────────
+        from jarvis.reasoning import AdaptiveContextSynthesizer
+        from jarvis.core.missions import mission_store
+        context_synth = AdaptiveContextSynthesizer(
+            situational_coordinator = situational_coord,
+            mission_store           = mission_store,
+        )
+
         # ── Reasoning engine (wired to the agent's own dispatcher and LLM —
         #    ToolDispatcher is never bypassed; no second LLM client is made) ───
         from jarvis.reasoning import ReasoningEngine, ReasoningEngineService
@@ -305,6 +313,7 @@ class JARVISLauncher:
             tool_call               = self._agent.execute_tool,
             confirm                 = self._agent.confirm,
             situational_coordinator = situational_coord,
+            context_synthesizer     = context_synth,
         )
         self._agent.set_reasoning(reasoning)
 

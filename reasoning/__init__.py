@@ -29,6 +29,13 @@ from jarvis.reasoning.reflection import (
 )
 from jarvis.reasoning.task_queue import TaskQueue, TaskStatus, TaskSummary
 from jarvis.reasoning.policy import PolicyConfig, ReasoningPolicy
+from jarvis.reasoning.context_synthesizer import (
+    AdaptiveContextSynthesizer,
+    BehavioralModeEvaluator,
+    FusedContext,
+    ReferenceResolver,
+    ResolvedEntity,
+)
 
 if TYPE_CHECKING:
     from jarvis.memory.manager import MemoryManager
@@ -46,6 +53,8 @@ __all__ = [
     "TaskStatus", "TaskSummary", "TaskQueue",
     "PolicyConfig", "ReasoningPolicy",
     "ReasoningResult", "ReasoningEngine", "ReasoningEngineService",
+    "AdaptiveContextSynthesizer", "FusedContext", "ResolvedEntity",
+    "BehavioralModeEvaluator", "ReferenceResolver",
 ]
 
 _WORKER_IDLE_SLEEP_S = 0.05
@@ -85,6 +94,7 @@ class ReasoningResult:
     response:                 str                          = ""
     requires_clarification:   bool                         = False
     clarification_prompt:     Optional[str]                = None
+    fused_context:            Optional[FusedContext]       = None
 
 
 # ── ReasoningEngine ───────────────────────────────────────────────────────────
@@ -123,6 +133,7 @@ class ReasoningEngine:
         max_background_tasks: int                        = 2,
         mission_store:        Optional[Any]              = None,
         situational_coordinator: Optional[Any]           = None,
+        context_synthesizer:  Optional[Any]              = None,
     ) -> None:
         self._memory   = memory
         self._bus      = bus
@@ -137,6 +148,14 @@ class ReasoningEngine:
             except Exception:
                 mission_store = None
         self._mission_store = mission_store
+
+        if context_synthesizer is None:
+            self._synthesizer = AdaptiveContextSynthesizer(
+                situational_coordinator = situational_coordinator,
+                mission_store           = mission_store,
+            )
+        else:
+            self._synthesizer = context_synthesizer
 
         self._intent_classifier = IntentClassifier(
             bus=bus, llm_call=self._adapt_intent_llm(llm_call),
@@ -211,6 +230,24 @@ class ReasoningEngine:
         if not self._running:
             await self.start()
 
+        # Phase 10.2.17: Adaptive Context Synthesis (deterministic context fusion)
+        fused_ctx = None
+        if self._synthesizer:
+            try:
+                fused_ctx = await self._synthesizer.synthesize(text, memory_context=context)
+                if fused_ctx and fused_ctx.requires_clarification:
+                    return ReasoningResult(
+                        intent                 = IntentResult(intent=IntentCategory.CONVERSATION, raw_text=text, confidence=0.3),
+                        requires_clarification = True,
+                        clarification_prompt   = fused_ctx.clarification_prompt,
+                        response               = fused_ctx.clarification_prompt or "Could you clarify that, sir?",
+                        total_duration_s       = time.monotonic() - t0,
+                        fused_context          = fused_ctx,
+                    )
+            except Exception as s_exc:
+                logger.warning(f"[reasoning] Context synthesis degraded: {s_exc}")
+                fused_ctx = None
+
         intent = await self._intent_classifier.classify(text, context)
         if images:
             intent.images = images
@@ -222,6 +259,7 @@ class ReasoningEngine:
                 clarification_prompt   = intent.clarification_prompt,
                 response               = intent.clarification_prompt or "Could you clarify that, sir?",
                 total_duration_s       = time.monotonic() - t0,
+                fused_context          = fused_ctx,
             )
 
         plan = await self._planner.plan(intent, context)
@@ -233,10 +271,10 @@ class ReasoningEngine:
                 plan             = plan,
                 response         = "Understood, sir. I'll handle that in the background.",
                 total_duration_s = time.monotonic() - t0,
+                fused_context    = fused_ctx,
             )
 
         result, reflection, retried, replanned = await self._run_with_replan(plan, context)
-
 
         self._confidence_log.append(reflection.confidence if reflection else 0.0)
         if len(self._confidence_log) > 200:
@@ -252,6 +290,7 @@ class ReasoningEngine:
             retried           = retried,
             replanned         = replanned,
             response          = result.response if result else "",
+            fused_context     = fused_ctx,
         )
 
 

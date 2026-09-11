@@ -76,7 +76,7 @@ class ReasoningPolicy:
 
         if category == IntentCategory.FILE_OPERATION:
             destructive = any(
-                k in str(intent.entities)
+                k in str(intent.entities).lower() or k in getattr(intent, "raw_text", "").lower()
                 for k in ("delete", "remove", "wipe")
             )
             return PlanStrategy.DIRECT_TOOL if destructive else PlanStrategy.LLM_GUIDED
