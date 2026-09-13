@@ -248,6 +248,8 @@ _COMPOUND_SEP = re.compile(
 # Deictic and visual reference patterns for on-demand bounded perception
 _DEICTIC_RE = re.compile(
     r"\b(what\s+is\s+this|what\'?s\s+this|what\s+am\s+i\s+looking\s+at|what\'?s\s+on\s+my\s+screen|"
+    r"what\s+app\s+am\s+i\s+using|what\s+is\s+open|what\'?s\s+open|what\s+am\s+i\s+working\s+on|"
+    r"what\s+is\s+this\s+window|what\'?s\s+this\s+window|"
     r"look\s+at\s+this|click\s+that|summarize\s+this\s+error|describe\s+this\s+window)\b",
     re.IGNORECASE,
 )

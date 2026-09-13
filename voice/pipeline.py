@@ -423,8 +423,26 @@ class VoicePipeline:
         if now - self._last_wake_ts < self._cfg.wake_cooldown_s:
             return
         self._last_wake_ts = now
-        logger.info(f"Wake word: '{result.keyword}'  score={result.score:.2f}")
-        self._bus.emit_sync("pipeline.wake", keyword=result.keyword, score=result.score)
+        
+        # Phase 10.2.20: Dual-Mode Wake Classification
+        from jarvis.voice.wake_word import classify_invocation
+        inv_class = getattr(result, "invocation_class", None) or classify_invocation(
+            result.keyword,
+            normal_phrases=getattr(self._cfg, "normal_wake_phrases", None),
+            full_presence_phrases=getattr(self._cfg, "full_presence_wake_phrases", None),
+            stand_down_phrases=getattr(self._cfg, "fullscreen_exit_phrases", None),
+        )
+        logger.info(f"Wake word: '{result.keyword}' (class={inv_class}) score={result.score:.2f}")
+
+        if inv_class == "FULL_PRESENCE_WAKE":
+            try:
+                from jarvis.ui.presence import presence_manager
+                if self._loop:
+                    self._loop.create_task(presence_manager.enter_full_presence(trigger=f"wake:{result.keyword}"))
+            except Exception as exc:
+                logger.debug(f"[VoicePipeline] Full presence transition notice: {exc}")
+
+        self._bus.emit_sync("pipeline.wake", keyword=result.keyword, score=result.score, invocation_class=inv_class)
         if self._loop:
             self._loop.create_task(self._do_wake_sequence())
 
@@ -689,6 +707,32 @@ class VoicePipeline:
             self._ctx.transition(PipelineState.IDLE)
             await self._emit_state()
             return
+
+        # ── Phase 10.2.20: Canonical Semantic Invocation Classification ──────────
+        from jarvis.voice.wake_word import classify_invocation
+        inv_class = classify_invocation(
+            text,
+            normal_phrases=getattr(self._cfg, "normal_wake_phrases", None),
+            full_presence_phrases=getattr(self._cfg, "full_presence_wake_phrases", None),
+            stand_down_phrases=getattr(self._cfg, "fullscreen_exit_phrases", None),
+        )
+
+        if inv_class == "STAND_DOWN":
+            logger.info(f"[VoicePipeline] Canonical stand-down classified from speech: '{text}'")
+            try:
+                from jarvis.ui.presence import presence_manager
+                await presence_manager.exit_full_presence(trigger=f"speech:{text}")
+            except Exception as exc:
+                logger.debug(f"[VoicePipeline] Stand-down transition note: {exc}")
+            await self._do_speak(f"Standing down, {getattr(self._cfg, 'user_name', 'sir')}.")
+            return
+        elif inv_class == "FULL_PRESENCE_WAKE":
+            logger.info(f"[VoicePipeline] Canonical full-presence classified from speech: '{text}'")
+            try:
+                from jarvis.ui.presence import presence_manager
+                await presence_manager.enter_full_presence(trigger=f"speech:{text}")
+            except Exception as exc:
+                logger.debug(f"[VoicePipeline] Full presence transition note: {exc}")
 
         # ── Mute toggle ───────────────────────────────────────────────────
         if any(w in text.lower() for w in ("mute yourself", "stop talking", "be quiet")):

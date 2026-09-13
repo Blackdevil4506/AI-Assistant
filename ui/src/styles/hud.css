@@ -744,6 +744,93 @@ body.hud-body {
 .swatch-amber { background: #ffaa00; box-shadow: 0 0 8px #ffaa00; }
 .swatch-crimson { background: #ff3344; box-shadow: 0 0 8px #ff3344; }
 
+/* ── Phase 10.2.20 Situational Workspace & Mission Tracker ──────────────── */
+.hud-workspace-badge {
+  position: absolute;
+  top: 14%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(6, 17, 27, 0.75);
+  border: 1px solid var(--theme-surface-border);
+  padding: 4px 14px;
+  border-radius: 20px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--theme-primary-bright);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--theme-glow-sm);
+  z-index: 5;
+  transition: opacity 0.3s ease;
+}
+
+.hud-mission-tracker {
+  position: absolute;
+  bottom: 12%;
+  width: 280px;
+  background: rgba(6, 17, 27, 0.85);
+  border: 1px solid var(--theme-primary);
+  box-shadow: var(--theme-glow-sm);
+  border-radius: 4px;
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  z-index: 5;
+  backdrop-filter: blur(8px);
+}
+
+.mission-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.mission-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--theme-primary);
+  box-shadow: 0 0 8px var(--theme-primary);
+  animation: arc-pulse 1.2s infinite ease-in-out;
+}
+
+.mission-id {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--theme-primary-bright);
+  letter-spacing: 1px;
+}
+
+.mission-objective {
+  font-size: 11px;
+  color: var(--theme-text);
+  margin-bottom: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mission-step {
+  font-size: 10px;
+  color: var(--theme-text-dim);
+  margin-bottom: 6px;
+}
+
+.mission-progress-bar {
+  width: 100%;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.mission-progress-fill {
+  height: 100%;
+  background: var(--theme-primary);
+  box-shadow: 0 0 6px var(--theme-primary);
+  transition: width 0.3s ease;
+}
+
 /* ── Fullscreen Overlay Mode ──────────────────────────────────────────────── */
 body.overlay-active .hud-container {
   padding: 32px 48px;

@@ -69,6 +69,25 @@
           <div class="hud-state-label" id="hudStateLabel">INITIALIZING</div>
           <div class="hud-state-subtext" id="hudStateSubtext">Awaiting telemetry uplink...</div>
         </div>
+
+        <!-- Phase 10.2.20 Situational Workspace Co-Pilot Badge -->
+        <div class="hud-workspace-badge" id="hudWorkspaceBadge" style="display: none;">
+          <span class="ws-icon">🎯</span>
+          <span class="ws-label" id="hudWorkspaceLabel">DESKTOP CONTEXT</span>
+        </div>
+
+        <!-- Phase 10.2.20 Autonomous Mission Visual Tracker -->
+        <div class="hud-mission-tracker" id="hudMissionTracker" style="display: none;">
+          <div class="mission-header">
+            <span class="mission-pulse"></span>
+            <span class="mission-id" id="hudMissionId">MISSION: IDLE</span>
+          </div>
+          <div class="mission-objective" id="hudMissionObjective">Awaiting directive...</div>
+          <div class="mission-step" id="hudMissionStep">Step 0/0</div>
+          <div class="mission-progress-bar">
+            <div class="mission-progress-fill" id="hudMissionProgressFill" style="width: 0%;"></div>
+          </div>
+        </div>
       </div>
     </main>
 

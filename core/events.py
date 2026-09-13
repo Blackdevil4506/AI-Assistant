@@ -78,6 +78,16 @@ class EventBus:
             self._handlers[event].append(handler)
         return handler
 
+    def subscribe(self, event: str, handler: Callable) -> Callable:
+        """Alias for on()."""
+        return self.on(event, handler)
+
+    def publish_sync(self, event: str, payload: Optional[Dict[str, Any]] = None, **kwargs: Any) -> None:
+        """Synchronously emit event by calling handlers directly or scheduling coroutines."""
+        merged = dict(payload or {})
+        merged.update(kwargs)
+        self.emit_sync(event, **merged)
+
     def __call__(self, event: str) -> Callable:
         """Decorator sugar: @bus('pipeline.state')"""
         def decorator(fn: Callable) -> Callable:

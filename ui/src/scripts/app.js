@@ -153,6 +153,105 @@ document.addEventListener('DOMContentLoaded', () => {
     terminal.addMessage('system', `[${(data.provider || 'ACTIVITY').toUpperCase()}] ${data.title}: ${data.content || ''}`, 'ACTIVITY');
   });
 
+  // Phase 10.2.20: Dual-Mode Presence Events
+  const workspaceBadge = document.getElementById('hudWorkspaceBadge');
+  const workspaceLabel = document.getElementById('hudWorkspaceLabel');
+  const missionTracker = document.getElementById('hudMissionTracker');
+  const missionId = document.getElementById('hudMissionId');
+  const missionObjective = document.getElementById('hudMissionObjective');
+  const missionStep = document.getElementById('hudMissionStep');
+  const missionProgressFill = document.getElementById('hudMissionProgressFill');
+
+  wsClient.on('presence.mode_changed', (data) => {
+    const toMode = data.to_mode || data.mode;
+    if (toMode === 'full_presence') {
+      applyFullscreenOverlay(true);
+      visualizer.setState('idle', 'Immersive full presence engaged.');
+      if (modeVal) modeVal.innerText = 'FULL_PRESENCE';
+    } else if (toMode === 'normal_presence') {
+      applyFullscreenOverlay(false);
+      visualizer.setState('idle', 'Normal desktop presence active.');
+      if (modeVal) modeVal.innerText = 'NORMAL_PRESENCE';
+    }
+  });
+
+  wsClient.on('presence.state', (data) => {
+    if (data.mode === 'full_presence') {
+      applyFullscreenOverlay(true);
+    } else if (data.mode === 'normal_presence') {
+      applyFullscreenOverlay(false);
+    }
+  });
+
+  // Phase 10.2.20: Situational Workspace Co-Pilot Telemetry
+  wsClient.on('situational.delta', (data) => {
+    if (data && (data.focused_app || data.window_title)) {
+      const app = data.focused_app || 'WORKSPACE';
+      const win = data.window_title ? ` : ${data.window_title.substring(0, 30)}` : '';
+      if (workspaceLabel) workspaceLabel.innerText = `${app}${win}`.toUpperCase();
+      if (workspaceBadge) {
+        workspaceBadge.style.display = 'flex';
+        clearTimeout(workspaceBadge._hideTimeout);
+        workspaceBadge._hideTimeout = setTimeout(() => {
+          workspaceBadge.style.display = 'none';
+        }, 8000);
+      }
+    }
+  });
+
+  // Phase 10.2.20: Autonomous Mission Visual Telemetry
+  wsClient.on('mission.started', (data) => {
+    if (missionTracker) {
+      missionTracker.style.display = 'block';
+      if (missionId) missionId.innerText = `MISSION: ${(data.mission_id || 'ACTIVE').toUpperCase().substring(0, 15)}`;
+      if (missionObjective) missionObjective.innerText = data.objective || 'Executing autonomous mission...';
+      if (missionStep) missionStep.innerText = `Total Steps: ${data.total_steps || 1}`;
+      if (missionProgressFill) missionProgressFill.style.width = '5%';
+    }
+    terminal.addMessage('system', `Mission started: ${data.objective || data.mission_id}`, 'MISSION');
+  });
+
+  wsClient.on('mission.step.start', (data) => {
+    if (missionTracker) {
+      missionTracker.style.display = 'block';
+      if (missionStep) missionStep.innerText = `Step ${data.step_index || 1}/${data.total_steps || '?'}: ${data.tool_name || 'Running'}`;
+      const total = data.total_steps || 1;
+      const idx = data.step_index || 1;
+      const pct = Math.min(95, Math.round(((idx - 0.5) / total) * 100));
+      if (missionProgressFill) missionProgressFill.style.width = `${pct}%`;
+    }
+  });
+
+  wsClient.on('mission.step.complete', (data) => {
+    if (missionTracker) {
+      const total = data.total_steps || 1;
+      const idx = data.step_index || 1;
+      const pct = Math.min(100, Math.round((idx / total) * 100));
+      if (missionProgressFill) missionProgressFill.style.width = `${pct}%`;
+    }
+  });
+
+  wsClient.on('mission.completed', (data) => {
+    if (missionTracker) {
+      if (missionStep) missionStep.innerText = 'Mission Completed Successfully.';
+      if (missionProgressFill) missionProgressFill.style.width = '100%';
+      setTimeout(() => {
+        missionTracker.style.display = 'none';
+      }, 5000);
+    }
+    terminal.addMessage('system', `Mission complete: ${data.mission_id || ''}`, 'MISSION');
+  });
+
+  wsClient.on('mission.failed', (data) => {
+    if (missionTracker) {
+      if (missionStep) missionStep.innerText = `Failed: ${data.error || 'Unknown error'}`;
+      setTimeout(() => {
+        missionTracker.style.display = 'none';
+      }, 7000);
+    }
+    terminal.addMessage('system', `Mission failed: ${data.error || ''}`, 'ALERT');
+  });
+
   // Real-time hardware telemetry
   wsClient.on('system.stats', (data) => {
     updateSystemStats(data);
@@ -205,16 +304,41 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }, 6000);
 
-  // 4. Fullscreen Overlay Mode (F11 & ESC)
-  function toggleFullscreenOverlay() {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
+  // 4. Fullscreen Overlay Mode (F11 & ESC & Presence State)
+  async function applyFullscreenOverlay(active) {
+    // Check if running inside Tauri v2 desktop shell
+    let tauriHandled = false;
+    try {
+      if (window.__TAURI_INTERNALS__ || window.__TAURI__) {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const win = getCurrentWindow();
+        if (win && typeof win.setFullscreen === 'function') {
+          await win.setFullscreen(active);
+          tauriHandled = true;
+        }
+      }
+    } catch (err) {
+      console.debug('[HUD] Tauri window setFullscreen fallback:', err);
+    }
+
+    if (active) {
+      if (!tauriHandled && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
       document.body.classList.add('overlay-active');
     } else {
-      if (document.exitFullscreen) {
+      if (!tauriHandled && document.fullscreenElement && document.exitFullscreen) {
         document.exitFullscreen().catch(() => {});
       }
       document.body.classList.remove('overlay-active');
+    }
+  }
+
+  function toggleFullscreenOverlay() {
+    if (!document.fullscreenElement) {
+      applyFullscreenOverlay(true);
+    } else {
+      applyFullscreenOverlay(false);
     }
   }
 
@@ -249,7 +373,7 @@ document.addEventListener('DOMContentLoaded', () => {
         closedPanel = true;
       }
       if (!closedPanel && document.fullscreenElement) {
-        document.exitFullscreen().catch(() => {});
+        applyFullscreenOverlay(false);
       }
     }
   });

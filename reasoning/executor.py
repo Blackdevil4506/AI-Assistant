@@ -178,6 +178,17 @@ class PlanExecutor:
             state.mission = mission
 
         await self._emit("reasoning.task_started", plan_id=plan.plan_id)
+        m_id = state.mission.mission_id if state.mission is not None else getattr(plan, "mission_id", None) or plan.plan_id
+        m_obj = getattr(state.mission, "objective", None) if state.mission is not None else getattr(plan, "objective", None) or "Autonomous Execution"
+        m_steps = len(state.mission.steps) if state.mission is not None else len(plan.steps)
+        await self._emit(
+            "mission.started",
+            mission_id=m_id,
+            objective=m_obj,
+            total_steps=m_steps,
+            steps_count=m_steps,
+            status="RUNNING",
+        )
 
         try:
             await self._run_loop(state)
@@ -346,6 +357,16 @@ class PlanExecutor:
                         "reasoning.step_complete",
                         plan_id=plan.plan_id, step_id=step.step_id, success=True,
                     )
+                    mission_id = state.mission.mission_id if state.mission is not None else plan.plan_id
+                    total_steps = len(state.mission.steps) if state.mission is not None else len(plan.steps)
+                    await self._emit(
+                        "mission.step.complete",
+                        mission_id=mission_id,
+                        step_id=step.step_id,
+                        title=getattr(step, "title", step.step_id),
+                        completed_count=len(state.completed),
+                        total_count=total_steps,
+                    )
                     # Emit safe user-facing milestone for streaming voice narration
                     if getattr(step, "user_facing_summary", None):
                         await self._emit(
@@ -425,6 +446,14 @@ class PlanExecutor:
         await self._emit(
             "reasoning.step_start",
             plan_id=state.plan.plan_id, step_id=step.step_id, step_type=step.step_type.value,
+        )
+        mission_id = state.mission.mission_id if state.mission is not None else state.plan.plan_id
+        await self._emit(
+            "mission.step.start",
+            mission_id=mission_id,
+            step_id=step.step_id,
+            title=getattr(step, "title", step.step_id),
+            step_type=step.step_type.value,
         )
 
         # ── Conditional Execution Evaluation (Branch condition check) ──

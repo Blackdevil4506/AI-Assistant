@@ -43,6 +43,18 @@ class VoiceConfig(BaseSettings):
             "models/wake_words/ and list their stems here."
         ),
     )
+    normal_wake_phrases: List[str] = Field(
+        default=["jarvis", "hey jarvis"],
+        description="Normal wake words that activate conversational turns without fullscreen takeover."
+    )
+    full_presence_wake_phrases: List[str] = Field(
+        default=["jarvis dads home", "jarvis dad's home", "jarvis i'm back", "jarvis im back", "dads home", "dad's home"],
+        description="Arrival and full-presence invocation phrases that activate immersive fullscreen mode."
+    )
+    fullscreen_exit_phrases: List[str] = Field(
+        default=["jarvis stand down", "stand down", "jarvis go back", "go back", "jarvis return to normal", "return to normal", "exit fullscreen"],
+        description="Stand-down phrases that return JARVIS from fullscreen to normal persistent presence."
+    )
     wake_custom_ppn_dir: Path = Field(
         BASE_DIR / "models" / "wake_words",
         description="Directory scanned for custom .ppn wake-word models",
@@ -55,6 +67,11 @@ class VoiceConfig(BaseSettings):
         2.0,
         description="Seconds to suppress re-triggering after a wake event",
     )
+
+    # ── Desktop HUD Lifecycle & Visualizer ─────────────────────────────────────
+    hud_enabled: bool = Field(True, description="Enable persistent Tauri Desktop HUD supervision")
+    hud_headless: bool = Field(False, description="Run JARVIS in headless mode without launching graphical HUD")
+    hud_fps: int = Field(30, ge=1, le=60, description="Target update rate for visual telemetry")
 
     # ── Audio Hardware ─────────────────────────────────────────────────────────
     sample_rate: int = Field(16_000, description="Must be 16 kHz for Porcupine & Whisper")

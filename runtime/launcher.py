@@ -392,6 +392,22 @@ class JARVISLauncher:
         )
         self._sm.register(recovery_manager)
 
+        # ── Phase 10.2.20 Desktop HUD Service & Dual-Mode Presence ────────────
+        from jarvis.ui.hud_service import DesktopHUDService
+        from jarvis.ui.presence import presence_manager
+        # Attach bus to singleton presence_manager
+        presence_manager._bus = bus
+
+        # Determine headless mode from config or CLI args
+        hud_headless = getattr(voice_cfg, "hud_headless", False) or "--headless" in sys.argv
+        hud_enabled = getattr(voice_cfg, "hud_enabled", True) and not hud_headless
+        hud_service = DesktopHUDService(
+            bus=bus,
+            enabled=hud_enabled,
+            headless=hud_headless,
+        )
+        self._sm.register(hud_service)
+
         for extra in self._extras:
             self._sm.register(extra)
             logger.info(f"Extra service registered: {extra.name}")

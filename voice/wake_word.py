@@ -41,9 +41,45 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class WakeResult:
-    keyword:   str
-    score:     float
-    timestamp: float  # monotonic clock
+    keyword:          str
+    score:            float
+    timestamp:        float  # monotonic clock
+    invocation_class: str = "NORMAL_WAKE"  # "NORMAL_WAKE" | "FULL_PRESENCE_WAKE" | "STAND_DOWN"
+
+
+def classify_invocation(
+    keyword_or_text: str,
+    normal_phrases: Optional[List[str]] = None,
+    full_presence_phrases: Optional[List[str]] = None,
+    stand_down_phrases: Optional[List[str]] = None,
+    exit_phrases: Optional[List[str]] = None,
+) -> str:
+    """
+    Classifies a wake phrase or transcript into NORMAL_WAKE, FULL_PRESENCE_WAKE, or STAND_DOWN.
+    Uses clean lowercased string matching without requiring rigid formatting.
+    """
+    cleaned = keyword_or_text.lower().replace("'", "").replace(",", "").strip()
+    
+    # Defaults if not provided
+    effective_exits = stand_down_phrases or exit_phrases or [
+        "jarvis stand down", "stand down", "jarvis go back", "go back", "jarvis return to normal", "return to normal", "exit fullscreen"
+    ]
+    stand_down = [p.lower().replace("'", "").replace(",", "").strip() for p in effective_exits]
+    
+    full_presence = [p.lower().replace("'", "").replace(",", "").strip() for p in (full_presence_phrases or [
+        "jarvis dads home", "jarvis dad is home", "jarvis im back", "jarvis i am back", "dads home", "dad is home", "im back", "i am back"
+    ])]
+
+    # 1. Stand-down takes precedence
+    if any(sd in cleaned for sd in stand_down):
+        return "STAND_DOWN"
+
+    # 2. Full-presence / arrival
+    if any(fp in cleaned for fp in full_presence):
+        return "FULL_PRESENCE_WAKE"
+
+    # 3. Default to Normal wake
+    return "NORMAL_WAKE"
 
 
 # ── Abstract base ──────────────────────────────────────────────────────────────
