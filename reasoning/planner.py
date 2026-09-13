@@ -79,6 +79,7 @@ class PlanStep:
     input_from:     Optional[str]       = None    # step_id whose output feeds this step
     condition_key:  Optional[str]       = None    # for conditional execution
     expected_value: Optional[Any]       = None    # expected value for condition_key
+    user_facing_summary: Optional[str]  = None    # Safe narration text for milestones (no CoT)
 
     def is_ready(self, completed: set[str]) -> bool:
         """True when all dependency steps have completed."""
@@ -97,24 +98,25 @@ class PlanStep:
         """Convert this PlanStep into a canonical core.missions.MissionStep."""
         from jarvis.core.missions import MissionStep, MissionStatus, StepFailurePolicy
         ms = MissionStep(
-            step_id          = self.step_id,
-            title            = self.tool_name or self.prompt_hint or self.step_id,
-            step_type        = self.step_type,
-            tool_name        = self.tool_name,
-            tool_args        = dict(self.tool_args),
-            prompt_hint      = self.prompt_hint,
-            depends_on       = list(self.depends_on),
-            status           = MissionStatus.PENDING,
-            retry_count      = self.retry_count,
-            max_retries      = self.max_retries,
-            timeout_s        = self.timeout_s,
-            on_failure       = StepFailurePolicy(self.on_failure.value),
-            output_key       = self.output_key,
-            input_from       = self.input_from,
-            condition_key    = self.condition_key,
-            expected_value   = self.expected_value,
-            idempotency_key  = getattr(self, "idempotency_key", None),
-            is_consequential = getattr(self, "is_consequential", False),
+            step_id             = self.step_id,
+            title               = self.tool_name or self.prompt_hint or self.step_id,
+            step_type           = self.step_type,
+            tool_name           = self.tool_name,
+            tool_args           = dict(self.tool_args),
+            prompt_hint         = self.prompt_hint,
+            depends_on          = list(self.depends_on),
+            status              = MissionStatus.PENDING,
+            retry_count         = self.retry_count,
+            max_retries         = self.max_retries,
+            timeout_s           = self.timeout_s,
+            on_failure          = StepFailurePolicy(self.on_failure.value),
+            output_key          = self.output_key,
+            input_from          = self.input_from,
+            condition_key       = self.condition_key,
+            expected_value      = self.expected_value,
+            idempotency_key     = getattr(self, "idempotency_key", None),
+            is_consequential    = getattr(self, "is_consequential", False),
+            user_facing_summary = getattr(self, "user_facing_summary", None),
         )
         ms.execution_class = ms.classify_execution()
         return ms
@@ -131,20 +133,21 @@ class PlanStep:
                 failure_pol = FailurePolicy.RETRY
 
         step = cls(
-            step_id        = ms.step_id,
-            step_type      = ms.step_type,
-            tool_name      = ms.tool_name,
-            tool_args      = dict(ms.tool_args or {}),
-            prompt_hint    = getattr(ms, "prompt_hint", None),
-            depends_on     = list(ms.depends_on or []),
-            retry_count    = ms.retry_count,
-            max_retries    = ms.max_retries,
-            timeout_s      = getattr(ms, "timeout_s", 20.0),
-            on_failure     = failure_pol,
-            output_key     = ms.output_key,
-            input_from     = getattr(ms, "input_from", None),
-            condition_key  = getattr(ms, "condition_key", None),
-            expected_value = getattr(ms, "expected_value", None),
+            step_id             = ms.step_id,
+            step_type           = ms.step_type,
+            tool_name           = ms.tool_name,
+            tool_args           = dict(ms.tool_args or {}),
+            prompt_hint         = getattr(ms, "prompt_hint", None),
+            depends_on          = list(ms.depends_on or []),
+            retry_count         = ms.retry_count,
+            max_retries         = ms.max_retries,
+            timeout_s           = getattr(ms, "timeout_s", 20.0),
+            on_failure          = failure_pol,
+            output_key          = ms.output_key,
+            input_from          = getattr(ms, "input_from", None),
+            condition_key       = getattr(ms, "condition_key", None),
+            expected_value      = getattr(ms, "expected_value", None),
+            user_facing_summary = getattr(ms, "user_facing_summary", None),
         )
         step.is_consequential = getattr(ms, "is_consequential", False)
         step.idempotency_key = getattr(ms, "idempotency_key", None)

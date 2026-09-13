@@ -121,6 +121,8 @@ class MissionStep:
     is_consequential:      bool                           = False
     execution_class:       StepExecutionClass             = StepExecutionClass.READ_ONLY
     artifact_ref:          Optional[str]                  = None
+    user_facing_summary:   Optional[str]                  = None
+
 
     def classify_execution(self) -> StepExecutionClass:
         """

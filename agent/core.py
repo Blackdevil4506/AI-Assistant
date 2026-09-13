@@ -100,6 +100,18 @@ class AgentCore:
         # Fallback conversation history used when no MemoryManager is injected
         self._history: List[Dict] = []
 
+        # Phase 10.2.19 Streaming Voice-to-Reasoning Architecture
+        from jarvis.agent.turn_state import ConversationTurnState
+        from jarvis.reasoning.turn_classifier import TurnClassifier
+        from jarvis.agent.acknowledgments import AcknowledgmentPolicy
+        from jarvis.agent.ttfa_metrics import TTFATracker
+
+        self._turn_state = ConversationTurnState()
+        self._turn_classifier = TurnClassifier(follow_up_dwell_s=getattr(cfg, "follow_up_dwell_s", 8.0))
+        self._ack_policy = AcknowledgmentPolicy()
+        self._ttfa_tracker = TTFATracker(bus=bus)
+        self._active_cognitive_stream = None
+
         logger.info(
             f"AgentCore ready | llm={type(self._llm).__name__} "
             f"tools={len(get_schemas())} max_tool_turns={cfg.max_tool_turns} "
@@ -124,8 +136,13 @@ class AgentCore:
         """Return the attached MemoryManager, or None if unconfigured."""
         return self._memory
 
+    @property
+    def turn_state(self) -> "ConversationTurnState":
+        """Return the ephemeral turn state for this AgentCore session."""
+        return self._turn_state
 
     async def execute_tool(self, tool_name: str, arguments: Dict[str, Any]) -> "ToolResult":
+
         """
         Public passthrough to ToolDispatcher.execute — the exact signature
         ReasoningEngine's ToolCallable expects. ToolDispatcher itself is
@@ -242,7 +259,178 @@ class AgentCore:
         logger.info(f"Agent responded in {duration:.2f}s: '{response[:100]}'")
         await self._bus.emit("agent.response", text=response, duration_s=duration)
 
+        # Update ephemeral turn state
+        self._turn_state.last_response = response
+        self._turn_state.last_turn_ts = time.monotonic()
+        self._turn_state.turn_count += 1
+
         return response
+
+    async def handle_stream(
+        self,
+        text: Optional[str] = None,
+        *,
+        images: Optional[List[Any]] = None,
+        turn: Optional[Any] = None,
+        transcript_ts: Optional[float] = None,
+    ):
+        """Streaming entry point yielding CognitiveStreamEvent objects.
+
+        Preserves the canonical ReasoningEngine authority while progressively emitting
+        deterministic acknowledgments, safe sentence-by-sentence responses, and verified milestones.
+        """
+        import uuid
+        from jarvis.agent.cognitive_stream import CognitiveStreamSession
+        from jarvis.reasoning.turn_classifier import TurnClassification
+
+        if turn is not None:
+            if hasattr(turn, "text") and turn.text:
+                text = turn.text
+            if hasattr(turn, "images") and turn.images:
+                images = list(turn.images)
+
+        user_text = text or ""
+        t_final = transcript_ts or time.monotonic()
+        turn_id = str(uuid.uuid4())
+
+        # 1. Deterministic Turn Classification (Zero LLM)
+        turn_res = self._turn_classifier.classify(user_text, self._turn_state)
+        classification = turn_res.classification
+
+        # 2. Start exact STT-finalization TTFA tracking
+        ttfa_meas = self._ttfa_tracker.start_measurement(
+            turn_id=turn_id,
+            classification=classification,
+            transcript_ts=t_final,
+        )
+
+        session = CognitiveStreamSession(
+            turn_id=turn_id,
+            bus=self._bus,
+            ttfa_measurement=ttfa_meas,
+            ttfa_tracker=self._ttfa_tracker,
+        )
+        self._active_cognitive_stream = session
+        self._turn_state.active_stream_id = session.session_id
+        self._turn_state.last_turn_id = turn_id
+
+        # 3. Handle Interruption
+        if classification == TurnClassification.INTERRUPTION:
+            await self.cancel_active_stream(reason="user_interruption")
+            await session.cancel("user_interruption")
+            return session
+
+        # 4. Handle Pending Confirmation Cancellation
+        if classification == TurnClassification.CANCELLATION:
+            if self._turn_state.pending_confirmation_id:
+                self._dispatcher.resolve_confirmation(
+                    self._turn_state.pending_confirmation_id, False
+                )
+                self._turn_state.clear_pending()
+            if self._turn_state.active_plan_id and self._reasoning:
+                try:
+                    await self._reasoning.executor.cancel(self._turn_state.active_plan_id)
+                except Exception:
+                    pass
+                self._turn_state.active_plan_id = None
+            ack_cancel = self._ack_policy.get_acknowledgment(classification)
+            if ack_cancel:
+                self._ttfa_tracker.record_ack_emit(ttfa_meas)
+                await session.emit_ack(ack_cancel)
+            await session.complete(total_sentences=0)
+            return session
+
+        # 4b. Handle Modifier: cancel previous active plan if any
+        if classification == TurnClassification.MODIFIER:
+            if self._turn_state.active_plan_id and self._reasoning:
+                try:
+                    await self._reasoning.executor.cancel(self._turn_state.active_plan_id)
+                except Exception:
+                    pass
+            self._turn_state.active_plan_id = None
+
+
+        # 5. Deterministic Acknowledgment (Zero LLM)
+        # Bypassed for conversational / direct Q&A queries to avoid artificial delay
+        ack = self._ack_policy.get_acknowledgment(
+            classification, intent_hint=self._turn_state.last_intent
+        )
+        if ack:
+            self._ttfa_tracker.record_ack_emit(ttfa_meas)
+            await session.emit_ack(ack)
+
+        # 6. Subscribe to milestone events for safe progress voice narration
+        @self._bus.on("reasoning.step_milestone")
+        async def _on_step_milestone(plan_id: str = "", summary: str = "", **_):
+            if session and not session.is_cancelled and summary:
+                await session.emit_milestone(summary)
+
+        # 7. Asynchronously process turn through canonical ReasoningEngine
+        async def _run_cognitive_processing():
+            t0 = time.monotonic()
+            try:
+                if self._memory:
+                    await self._memory.on_turn_start(user_text)
+
+                await self._bus.emit(
+                    "agent.thinking",
+                    text=user_text,
+                    has_images=bool(images),
+                    turn_id=turn_id,
+                )
+
+                # Route through canonical reasoning
+                full_response = await self._run(user_text, images=images)
+
+                self._turn_state.last_response = full_response
+                self._turn_state.last_turn_ts = time.monotonic()
+                self._turn_state.turn_count += 1
+
+                # Segment and stream speakable sentences
+                if not session.is_cancelled:
+                    self._ttfa_tracker.record_response_emit(ttfa_meas)
+                    await session.process_response_string(full_response)
+
+                if self._memory:
+                    await self._memory.on_turn_end(
+                        user_text, full_response, list(self._turn_tools)
+                    )
+
+                duration = time.monotonic() - t0
+                await self._bus.emit(
+                    "agent.response",
+                    text=full_response,
+                    duration_s=duration,
+                    turn_id=turn_id,
+                )
+                await self._ttfa_tracker.finalize(ttfa_meas)
+
+            except asyncio.CancelledError:
+                await session.cancel("task_cancelled")
+            except Exception as exc:
+                logger.error(f"Stream processing error: {exc}", exc_info=True)
+                await session.fail(str(exc))
+            finally:
+                self._bus.off("reasoning.step_milestone", _on_step_milestone)
+                if self._active_cognitive_stream is session:
+                    self._active_cognitive_stream = None
+
+        asyncio.create_task(_run_cognitive_processing(), name=f"CognitiveProcessing-{turn_id}")
+        return session
+
+    async def cancel_active_stream(self, reason: str = "barge_in") -> None:
+        """Cancel active cognitive streaming and reasoning execution without orphan tasks."""
+        if self._active_cognitive_stream:
+            await self._active_cognitive_stream.cancel(reason=reason)
+            self._active_cognitive_stream = None
+
+        if self._turn_state.active_plan_id and self._reasoning:
+            try:
+                await self._reasoning.executor.cancel(self._turn_state.active_plan_id)
+            except Exception as exc:
+                logger.debug(f"Plan executor cancellation note: {exc}")
+            self._turn_state.active_plan_id = None
+
 
     # ── Core reasoning loop ───────────────────────────────────────────────────
 

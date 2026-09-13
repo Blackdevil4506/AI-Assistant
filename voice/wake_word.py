@@ -254,6 +254,22 @@ class OpenWakeWordEngine(WakeWordEngine):
         logger.info("OpenWakeWord stopped")
 
 
+class NullWakeWordEngine(WakeWordEngine):
+    """No-op wake word engine when no external library is available."""
+
+    def __init__(self) -> None:
+        self._on_detect: Optional[Callable[[WakeResult], None]] = None
+
+    def start(self, on_detect: Callable[[WakeResult], None]) -> None:
+        self._on_detect = on_detect
+
+    def process_audio(self, pcm: bytes) -> Optional[WakeResult]:
+        return None
+
+    def stop(self) -> None:
+        pass
+
+
 # ── Factory ───────────────────────────────────────────────────────────────────
 
 def build_wake_engine(cfg) -> WakeWordEngine:
@@ -265,25 +281,30 @@ def build_wake_engine(cfg) -> WakeWordEngine:
       2. 'openwakeword'                    → OpenWakeWordEngine
       3. 'hybrid'                          → PorcupineEngine with OWW as hot-spare
                                              (future: run both and pick first)
-      4. No key / fallback                 → OpenWakeWordEngine with hey_mycroft
+      4. No key / fallback                 → OpenWakeWordEngine or NullWakeWordEngine
     """
     if cfg.wake_engine in ("porcupine", "hybrid") and cfg.porcupine_access_key:
-        return PorcupineEngine(
-            access_key  = cfg.porcupine_access_key,
-            keywords    = cfg.wake_words,
-            ppn_dir     = cfg.wake_custom_ppn_dir,
-            sensitivities = [cfg.wake_sensitivity] * len(cfg.wake_words),
-        )
+        try:
+            return PorcupineEngine(
+                access_key  = cfg.porcupine_access_key,
+                keywords    = cfg.wake_words,
+                ppn_dir     = cfg.wake_custom_ppn_dir,
+                sensitivities = [cfg.wake_sensitivity] * len(cfg.wake_words),
+            )
+        except Exception as exc:
+            logger.warning(f"Porcupine initialisation failed: {exc}")
 
-    if cfg.wake_engine in ("openwakeword", "oww"):
-        return OpenWakeWordEngine(
-            model_names = cfg.wake_words,
-            threshold   = cfg.wake_sensitivity,
+    try:
+        import openwakeword
+        if cfg.wake_engine in ("openwakeword", "oww"):
+            return OpenWakeWordEngine(
+                model_names = cfg.wake_words,
+                threshold   = cfg.wake_sensitivity,
+            )
+        return OpenWakeWordEngine(model_names=["hey_mycroft"], threshold=0.6)
+    except ImportError:
+        logger.warning(
+            "Neither Porcupine nor OpenWakeWord is installed. "
+            "Wake word detection will be disabled (manual trigger / follow-up only)."
         )
-
-    logger.warning(
-        "No Porcupine access key found. Falling back to OpenWakeWord with 'hey_mycroft'. "
-        "For the 'jarvis' keyword, get a free Porcupine key at console.picovoice.ai "
-        "and set JARVIS_PORCUPINE_ACCESS_KEY in your .env"
-    )
-    return OpenWakeWordEngine(model_names=["hey_mycroft"], threshold=0.6)
+        return NullWakeWordEngine()

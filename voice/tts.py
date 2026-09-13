@@ -415,6 +415,81 @@ class HybridTTS(TTSEngine):
                 e._is_muted = False
 
 
+# ── Pyttsx3TTS — Windows SAPI5 local fallback ──────────────────────────────────
+
+class Pyttsx3TTS(TTSEngine):
+    """Local offline Windows SAPI5 TTS engine via pyttsx3."""
+
+    def __init__(self, voice_idx: int = 0, rate: int = 175) -> None:
+        super().__init__()
+        self._voice_idx = voice_idx
+        self._rate = rate
+
+    @property
+    def is_available(self) -> bool:
+        try:
+            import pyttsx3
+            return True
+        except ImportError:
+            return False
+
+    async def synthesize(
+        self,
+        text: str,
+        *,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+        volume: Optional[str] = None,
+        **kwargs,
+    ) -> bytes:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(None, self._sync_synthesize, text)
+
+    def _sync_synthesize(self, text: str) -> bytes:
+        import pyttsx3
+        import tempfile
+        import os
+
+        # On Windows, COM must be initialized per thread
+        com_initialized = False
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+            com_initialized = True
+        except Exception:
+            pass
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            tmp_wav = f.name
+
+        try:
+            engine = pyttsx3.init()
+            engine.setProperty("rate", self._rate)
+            voices = engine.getProperty("voices")
+            if voices and len(voices) > self._voice_idx:
+                engine.setProperty("voice", voices[self._voice_idx].id)
+            engine.save_to_file(text, tmp_wav)
+            engine.runAndWait()
+            with open(tmp_wav, "rb") as f:
+                return f.read()
+        finally:
+            try:
+                if os.path.exists(tmp_wav):
+                    os.remove(tmp_wav)
+            except Exception:
+                pass
+            if com_initialized:
+                try:
+                    import pythoncom
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+
+    async def synthesize_stream(self, text: str) -> AsyncIterator[bytes]:
+        audio = await self.synthesize(text)
+        yield audio
+
+
 # ── Factory ───────────────────────────────────────────────────────────────────
 
 def build_tts_engine(cfg) -> TTSEngine:
@@ -424,24 +499,45 @@ def build_tts_engine(cfg) -> TTSEngine:
       edge       — Microsoft Edge TTS only (free, default)
       elevenlabs — ElevenLabs only (requires API key)
       piper      — Piper TTS only (offline, requires local install)
-      hybrid     — ElevenLabs → Edge → Piper (recommended for production)
+      pyttsx3    — Offline Windows SAPI5 TTS
+      hybrid     — ElevenLabs → Edge → Piper → Pyttsx3
     """
-    edge  = EdgeTTS(voice=cfg.edge_voice, rate=cfg.tts_rate, pitch=cfg.tts_pitch)
+    edge = EdgeTTS(voice=cfg.edge_voice, rate=cfg.tts_rate, pitch=cfg.tts_pitch)
     piper = PiperTTS()  # gracefully handles missing exe/model
+    pyttsx3_engine = Pyttsx3TTS()
+
+    if cfg.tts_engine == "pyttsx3":
+        return pyttsx3_engine
 
     if cfg.tts_engine == "edge":
-        return edge
+        # Check if edge_tts package is actually installed; if not, graceful fallback to pyttsx3
+        try:
+            import edge_tts
+            return edge
+        except ImportError:
+            if pyttsx3_engine.is_available:
+                logger.info("edge_tts package not installed — falling back to local Pyttsx3 (SAPI5)")
+                return pyttsx3_engine
+            return edge
 
     if cfg.tts_engine == "piper":
         if not piper.is_available:
             logger.warning("Piper not installed — falling back to Edge TTS")
-            return edge
+            try:
+                import edge_tts
+                return edge
+            except ImportError:
+                return pyttsx3_engine
         return piper
 
     if cfg.tts_engine == "elevenlabs":
         if not cfg.elevenlabs_api_key:
             logger.warning("JARVIS_ELEVENLABS_API_KEY not set — using Edge TTS")
-            return edge
+            try:
+                import edge_tts
+                return edge
+            except ImportError:
+                return pyttsx3_engine
         return ElevenLabsTTS(
             api_key=cfg.elevenlabs_api_key, voice_id=cfg.elevenlabs_voice_id
         )
@@ -452,9 +548,16 @@ def build_tts_engine(cfg) -> TTSEngine:
             # Edge → Piper two-engine chain
             class _EdgePiperHybrid(HybridTTS):
                 def _engines(self):
-                    chain = [self._secondary]
+                    chain = []
+                    try:
+                        import edge_tts
+                        chain.append(self._secondary)
+                    except ImportError:
+                        pass
                     if self._tertiary and self._tertiary.is_available:
                         chain.append(self._tertiary)
+                    if pyttsx3_engine.is_available:
+                        chain.append(pyttsx3_engine)
                     return chain
             return _EdgePiperHybrid(
                 primary=ElevenLabsTTS.__new__(ElevenLabsTTS),
@@ -469,5 +572,11 @@ def build_tts_engine(cfg) -> TTSEngine:
             tertiary  = piper,
         )
 
-    logger.warning(f"Unknown tts_engine='{cfg.tts_engine}' — defaulting to Edge TTS")
-    return edge
+    # Default fallback check
+    try:
+        import edge_tts
+        return edge
+    except ImportError:
+        if pyttsx3_engine.is_available:
+            return pyttsx3_engine
+        return edge

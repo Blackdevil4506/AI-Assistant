@@ -346,6 +346,14 @@ class PlanExecutor:
                         "reasoning.step_complete",
                         plan_id=plan.plan_id, step_id=step.step_id, success=True,
                     )
+                    # Emit safe user-facing milestone for streaming voice narration
+                    if getattr(step, "user_facing_summary", None):
+                        await self._emit(
+                            "reasoning.step_milestone",
+                            plan_id=plan.plan_id,
+                            step_id=step.step_id,
+                            summary=step.user_facing_summary,
+                        )
                 else:
                     await self._handle_step_failure(step, state, str(output))
 

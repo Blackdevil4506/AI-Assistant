@@ -222,17 +222,77 @@ class HybridSTT(STTEngine):
             return self._fallback.transcribe(pcm, sample_rate)
 
 
+class OpenaiWhisperSTT(STTEngine):
+    """
+    Local Whisper via standard openai-whisper package.
+    Used when faster-whisper is not available in the environment.
+    """
+
+    def __init__(self, model_size: str = "tiny", device: str = "cpu") -> None:
+        import whisper  # type: ignore
+        logger.info(f"Loading openai-whisper '{model_size}' on {device}…")
+        t0 = time.monotonic()
+        self._model = whisper.load_model(model_size, device=device)
+        self._device = device
+        self._model_size = model_size
+        logger.info(f"openai-whisper ready in {time.monotonic()-t0:.1f}s")
+
+    def transcribe(self, pcm: bytes, sample_rate: int = 16_000) -> TranscriptionResult:
+        import numpy as np
+        from jarvis.voice.audio_utils import audio_duration_s
+
+        t0 = time.monotonic()
+        audio_dur = audio_duration_s(pcm, sample_rate)
+        audio_f32 = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+
+        if sample_rate != 16000 and len(audio_f32) > 0:
+            target_len = int(len(audio_f32) * 16000 / sample_rate)
+            audio_f32 = np.interp(
+                np.linspace(0, len(audio_f32), target_len),
+                np.arange(len(audio_f32)),
+                audio_f32,
+            ).astype(np.float32)
+
+        res = self._model.transcribe(audio_f32, fp16=False)
+        text = res.get("text", "").strip()
+
+        return TranscriptionResult(
+            text=text,
+            language=res.get("language", "en"),
+            duration=time.monotonic() - t0,
+            engine=f"openai_whisper/{self._model_size}/{self._device}",
+            audio_s=audio_dur,
+        )
+
+
+class NullSTTEngine(STTEngine):
+    """No-op STT engine when neither Groq nor faster-whisper is installed."""
+
+    def transcribe(self, pcm: bytes, sample_rate: int = 16_000) -> TranscriptionResult:
+        logger.warning("No STT engine available. Cannot transcribe audio.")
+        return TranscriptionResult(text="", engine="null")
+
+
 # ── Factory ────────────────────────────────────────────────────────────────────
 
 def build_stt_engine(cfg) -> STTEngine:
     """Build the STT engine from VoiceConfig."""
 
-    def _make_local() -> FasterWhisperSTT:
-        return FasterWhisperSTT(
-            model_size   = cfg.local_whisper_model,
-            device       = cfg.local_whisper_device,
-            compute_type = cfg.local_whisper_compute_type,
-        )
+    def _make_local() -> STTEngine:
+        try:
+            return FasterWhisperSTT(
+                model_size   = cfg.local_whisper_model,
+                device       = cfg.local_whisper_device,
+                compute_type = cfg.local_whisper_compute_type,
+            )
+        except Exception as exc:
+            logger.debug(f"faster-whisper unavailable: {exc}, trying openai-whisper")
+            try:
+                model_name = cfg.local_whisper_model if cfg.local_whisper_model in ("tiny", "base") else "tiny"
+                return OpenaiWhisperSTT(model_size=model_name, device="cpu")
+            except Exception as w_exc:
+                logger.warning(f"openai-whisper also unavailable: {w_exc}")
+                return NullSTTEngine()
 
     if cfg.stt_engine == "groq":
         if not cfg.groq_api_key:
@@ -247,10 +307,12 @@ def build_stt_engine(cfg) -> STTEngine:
         if not cfg.groq_api_key:
             logger.warning("hybrid STT requires JARVIS_GROQ_API_KEY — using local only")
             return _make_local()
-        return HybridSTT(
-            primary  = GroqSTT(api_key=cfg.groq_api_key, model=cfg.groq_stt_model),
-            fallback = _make_local(),
-        )
+        local_eng = _make_local()
+        if isinstance(local_eng, (FasterWhisperSTT, OpenaiWhisperSTT)):
+            return HybridSTT(
+                primary  = GroqSTT(api_key=cfg.groq_api_key, model=cfg.groq_stt_model),
+                fallback = local_eng,
+            )
+        return GroqSTT(api_key=cfg.groq_api_key, model=cfg.groq_stt_model)
 
-    logger.warning(f"Unknown stt_engine='{cfg.stt_engine}' — defaulting to CPU Whisper")
-    return FasterWhisperSTT(model_size="base", device="cpu", compute_type="int8")
+    return _make_local()

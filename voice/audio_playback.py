@@ -29,7 +29,7 @@ class InterruptiblePlayback:
     Manages non-blocking audio output with deterministic sub-50ms cancellation.
     """
 
-    CHUNK_SIZE = 1024  # ~64ms at 16kHz, ~23ms at 44.1kHz
+    CHUNK_SIZE = 512  # ~32ms at 16kHz, ~11.6ms at 44.1kHz (sub-50ms physical interruption)
 
     def __init__(
         self,
@@ -88,10 +88,18 @@ class InterruptiblePlayback:
             stream = self._active_stream
             if stream is not None:
                 try:
-                    stream.stop()
-                    stream.close()
+                    # Pa_AbortStream halts audio buffers immediately (<10ms) without draining
+                    if hasattr(stream, "abort"):
+                        try:
+                            stream.abort()
+                        except Exception:
+                            pass
+                    if hasattr(stream, "stop"):
+                        stream.stop()
+                    if hasattr(stream, "close"):
+                        stream.close()
                 except Exception as exc:
-                    logger.debug(f"[Playback] Stop error on stream: {exc}")
+                    logger.debug(f"[Playback] Stop/abort error on stream: {exc}")
                 finally:
                     self._active_stream = None
 
@@ -225,3 +233,135 @@ class InterruptiblePlayback:
                         pass
                     self._active_stream = None
             self._is_playing = False
+
+    async def play_stream_chunks(
+        self,
+        chunks,  # AsyncIterator[Tuple[np.ndarray, int]]
+        *,
+        on_first_frame: Optional[Callable[[float], None]] = None,
+        on_chunk_start: Optional[Callable[[int], None]] = None,
+        on_progress: Optional[Callable[[int, float], None]] = None,
+    ) -> bool:
+        """Play an asynchronous stream of (samples, sample_rate) chunks through a single persistent stream.
+
+        Keeps the PortAudio output stream open across contiguous sentence chunks to avoid
+        device re-initialization clicks and dead air.
+        """
+        import sounddevice as sd
+
+        self._interrupt_flag.clear()
+        self._is_playing = True
+        stream: Optional[sd.OutputStream] = None
+        current_sr: Optional[int] = None
+        chunk_index = 0
+        first_frame_called = False
+        loop = asyncio.get_running_loop()
+
+        try:
+            async for samples, sr in chunks:
+                if self._interrupt_flag.is_set():
+                    return False
+
+                if samples is None or len(samples) == 0:
+                    continue
+
+                if samples.dtype == np.int16:
+                    samples = samples.astype(np.float32) / 32768.0
+                elif samples.dtype == np.int32:
+                    samples = samples.astype(np.float32) / 2147483648.0
+                elif samples.dtype != np.float32:
+                    samples = samples.astype(np.float32)
+
+                if samples.ndim == 1:
+                    samples = samples.reshape(-1, 1)
+
+                channels = samples.shape[1]
+                total_frames = samples.shape[0]
+
+                # Open or re-open stream if sample rate or channel count changed
+                if stream is None or current_sr != sr:
+                    with self._playback_lock:
+                        if self._interrupt_flag.is_set():
+                            return False
+                        if stream is not None:
+                            try:
+                                stream.stop()
+                                stream.close()
+                            except Exception:
+                                pass
+                        stream = sd.OutputStream(
+                            samplerate=sr,
+                            channels=channels,
+                            dtype="float32",
+                            blocksize=self.CHUNK_SIZE,
+                        )
+                        stream.start()
+                        self._active_stream = stream
+                        current_sr = sr
+
+                if on_chunk_start:
+                    try:
+                        on_chunk_start(chunk_index)
+                    except Exception:
+                        pass
+
+                # Play chunk frames
+                current_frame = 0
+                while current_frame < total_frames:
+                    if self._interrupt_flag.is_set():
+                        return False
+
+                    end_frame = min(current_frame + self.CHUNK_SIZE, total_frames)
+                    block = samples[current_frame:end_frame]
+
+                    # Trigger on_first_frame callback at the exact moment the first block is handed to PortAudio
+                    if not first_frame_called:
+                        first_frame_called = True
+                        if on_first_frame:
+                            try:
+                                on_first_frame(time.monotonic())
+                            except Exception:
+                                pass
+
+                    if self._on_audio_chunk:
+                        try:
+                            self._on_audio_chunk(block[:, 0], sr)
+                        except Exception:
+                            pass
+
+                    # Write block synchronously via thread executor to avoid blocking asyncio event loop
+                    def _write_block(s, b):
+                        s.write(b)
+
+                    try:
+                        await loop.run_in_executor(None, _write_block, stream, block)
+                    except Exception as exc:
+                        logger.warning(f"[Playback] Stream write error: {exc}")
+                        return False
+
+                    current_frame = end_frame
+                    if on_progress:
+                        try:
+                            on_progress(chunk_index, current_frame / total_frames)
+                        except Exception:
+                            pass
+
+                chunk_index += 1
+
+            return not self._interrupt_flag.is_set()
+
+        except Exception as exc:
+            logger.warning(f"[Playback] Streaming playback failed: {exc}")
+            return False
+
+        finally:
+            with self._playback_lock:
+                if stream is not None:
+                    try:
+                        stream.stop()
+                        stream.close()
+                    except Exception:
+                        pass
+                self._active_stream = None
+            self._is_playing = False
+

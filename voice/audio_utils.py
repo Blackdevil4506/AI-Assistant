@@ -91,6 +91,22 @@ def decode_audio(audio_bytes: bytes) -> Tuple[np.ndarray, int]:
     except Exception:
         pass
 
+    # Try standard library wave module (zero dependencies, native WAV support)
+    try:
+        import wave
+        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+            sr = wf.getframerate()
+            n_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            frames = wf.readframes(wf.getnframes())
+            if sampwidth == 2:
+                data = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+                if n_channels == 2:
+                    data = data.reshape(-1, 2)
+                return data, sr
+    except Exception:
+        pass
+
     # Fallback: pydub supports MP3 via ffmpeg
     try:
         from pydub import AudioSegment
