@@ -29,19 +29,46 @@ class APIConfig(BaseSettings):
     )
 
     # ── Server ────────────────────────────────────────────────────────────────
-    host: str = Field("0.0.0.0", description="Bind address. Use 127.0.0.1 for local-only.")
+    host: str = Field("127.0.0.1", description="Bind address. Default is 127.0.0.1 for local security. Use 0.0.0.0 only when remote_access_enabled=True.")
     port: int = Field(8765, description="HTTP / WebSocket port")
     log_level: str = Field("info", description="uvicorn log level: debug|info|warning|error")
     reload: bool = Field(False, description="Hot-reload on code change (dev only)")
 
-    # ── Authentication ────────────────────────────────────────────────────────
+    # ── Remote Access & Authentication ────────────────────────────────────────
+    remote_access_enabled: bool = Field(
+        False,
+        description="Master switch for LAN/remote access. When false, only loopback clients (127.0.0.1) are accepted.",
+    )
     api_token: str = Field(
         "",
         description=(
-            "Bearer token for REST and WebSocket auth. "
-            "Leave empty to disable auth (LAN / dev use). "
-            "For Android: set a strong random token and share it once."
+            "Static master token for REST and WebSocket auth fallback. "
+            "Leave empty to rely on dynamic device pairing."
         ),
+    )
+    auth_secret_key: str = Field(
+        "",
+        description="HMAC secret key used to sign session tokens. Auto-generated and persisted if empty.",
+    )
+    token_expire_minutes: int = Field(
+        60,
+        description="Lifespan of short-lived session access tokens in minutes.",
+    )
+    refresh_token_expire_days: int = Field(
+        30,
+        description="Lifespan of long-lived device refresh tokens in days.",
+    )
+    pairing_code_timeout_s: float = Field(
+        120.0,
+        description="Lifetime of 6-digit bootstrap pairing PINs in seconds.",
+    )
+    pairing_lockout_s: float = Field(
+        300.0,
+        description="Lockout duration in seconds after exhausting pairing attempts.",
+    )
+    pairing_max_attempts: int = Field(
+        3,
+        description="Maximum failed pairing attempts before lockout.",
     )
 
     # ── CORS ──────────────────────────────────────────────────────────────────
@@ -51,6 +78,8 @@ class APIConfig(BaseSettings):
             "http://localhost:1420",     # Tauri dev server
             "http://localhost:5173",     # Vite dev server
             "http://localhost:3000",     # React / Next dev server
+            "http://127.0.0.1:1420",
+            "http://127.0.0.1:5173",
         ],
         description="Allowed CORS origins for browser clients",
     )

@@ -133,6 +133,12 @@ class InterruptiblePlayback:
         if not audio_bytes:
             return True
 
+        # Phase 10.2.33: Only clear the interrupt flag if no interrupt has been
+        # requested yet. If interrupt() was called between TTS synthesis
+        # completing and playback starting, preserving the flag prevents unary
+        # playback from starting and ensures the interrupt signal is not wiped.
+        if self._interrupt_flag.is_set():
+            return False
         self._interrupt_flag.clear()
         loop = asyncio.get_running_loop()
 
@@ -249,6 +255,12 @@ class InterruptiblePlayback:
         """
         import sounddevice as sd
 
+        # Phase 10.2.34: Pre-playback interrupt guard (parity with play_audio_bytes).
+        # If an interrupt was requested prior to playback starting, fast-exit immediately
+        # without allocating stream resources or setting _is_playing to True.
+        if self._interrupt_flag.is_set():
+            logger.debug("[AudioPlayer] Streaming playback pre-empted by interrupt flag before starting.")
+            return False
         self._interrupt_flag.clear()
         self._is_playing = True
         stream: Optional[sd.OutputStream] = None

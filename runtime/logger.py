@@ -51,11 +51,13 @@ def setup_logging(
 
 def _console_handler(level: int, pf: Optional[_PrivacyFilter]) -> logging.Handler:
     try:
+        from rich.console import Console  # type: ignore
         from rich.logging import RichHandler  # type: ignore
-        h = RichHandler(level=level, show_time=True, show_level=True,
+        console = Console(highlight=False, legacy_windows=False)
+        h = RichHandler(console=console, level=level, show_time=True, show_level=True,
                         show_path=False, rich_tracebacks=True, markup=False)
         h.setFormatter(logging.Formatter("%(message)s", datefmt="[%H:%M:%S]"))
-    except ImportError:
+    except Exception:
         h = logging.StreamHandler(sys.stdout)
         h.setLevel(level)
         h.setFormatter(logging.Formatter(_CONSOLE_FMT, datefmt=_DATE_FMT))

@@ -29,28 +29,28 @@ class ServiceManager:
 
     async def start_all(self) -> None:
         self._start_order = self._resolve_order()
-        logger.info(f"Starting: {' → '.join(self._start_order)}")
+        logger.info(f"Starting: {' -> '.join(self._start_order)}")
         for name in self._start_order:
             await self._start_one(name)
 
     async def stop_all(self) -> None:
         order = list(reversed(self._start_order)) if self._start_order \
                 else list(reversed(list(self._services)))
-        logger.info(f"Stopping: {' → '.join(order)}")
+        logger.info(f"Stopping: {' -> '.join(order)}")
         for name in order:
             await self._stop_one(name)
 
     async def _start_one(self, name: str) -> None:
         svc = self._services[name]
         self._set_phase(name, ServicePhase.STARTING)
-        logger.info(f"  ↑ {name}")
+        logger.info(f"  ^ {name}")
         try:
             await svc.start()
             self._set_phase(name, ServicePhase.RUNNING)
-            logger.info(f"  ✓ {name}")
+            logger.info(f"  + {name}")
         except Exception as exc:
             self._set_phase(name, ServicePhase.ERROR)
-            logger.error(f"  ✗ {name}: {exc}", exc_info=True)
+            logger.error(f"  x {name}: {exc}", exc_info=True)
 
     async def _stop_one(self, name: str) -> None:
         if self._phases.get(name) in (ServicePhase.STOPPED, ServicePhase.REGISTERED):
@@ -59,17 +59,17 @@ class ServiceManager:
         if svc is None:
             return
         self._set_phase(name, ServicePhase.STOPPING)
-        logger.info(f"  ↓ {name}")
+        logger.info(f"  v {name}")
         try:
             await asyncio.wait_for(svc.stop(), timeout=10.0)
             self._set_phase(name, ServicePhase.STOPPED)
-            logger.info(f"  ✓ {name} stopped")
+            logger.info(f"  + {name} stopped")
         except asyncio.TimeoutError:
             self._set_phase(name, ServicePhase.STOPPED)
-            logger.warning(f"  ⚠ {name} stop timed out — forced")
+            logger.warning(f"  ! {name} stop timed out - forced")
         except Exception as exc:
             self._set_phase(name, ServicePhase.STOPPED)
-            logger.error(f"  ✗ {name} stop error: {exc}")
+            logger.error(f"  x {name} stop error: {exc}")
 
     def _resolve_order(self) -> List[str]:
         in_degree:  Dict[str, int]        = {n: 0 for n in self._services}

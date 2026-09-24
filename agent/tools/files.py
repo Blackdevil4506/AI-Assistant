@@ -302,7 +302,7 @@ async def list_directory(
             return ToolResult(status=ToolStatus.SUCCESS, data=f"No items matching '{pattern}' in {p}.")
 
         header = f"[{p}]  {len(entries)} item(s)"
-        return header + "\n" + "\n".join(entries[:100])  # cap at 100 items
+        return ToolResult(status=ToolStatus.SUCCESS, data=header + "\n" + "\n".join(entries[:100]))  # cap at 100 items
 
     return await loop.run_in_executor(None, _list)
 
@@ -397,6 +397,6 @@ async def find_files(root: str, pattern: str, max_results: int = 20) -> ToolResu
         if not results:
             return ToolResult(status=ToolStatus.SUCCESS, data=f"No files matching '{pattern}' found under {p}.")
         header = f"Found {len(results)} file(s) matching '{pattern}' under {p}:"
-        return header + "\n" + "\n".join(results)
+        return ToolResult(status=ToolStatus.SUCCESS, data=header + "\n" + "\n".join(results))
 
     return await loop.run_in_executor(None, _find)

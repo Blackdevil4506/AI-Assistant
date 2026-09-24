@@ -275,6 +275,31 @@ body.hud-body {
   height: 580px;
 }
 
+/* ── Hologram Visualizer Frame (Phase 10.2.21) ────────────────────────────── */
+.hud-hologram-frame {
+  position: absolute;
+  width: 580px;
+  height: 580px;
+  border: none;
+  background: transparent;
+  pointer-events: none;
+  z-index: 5;
+  filter: drop-shadow(0 0 16px rgba(255, 170, 0, 0.45));
+  transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1), filter 0.3s ease;
+}
+
+body.overlay-active .hud-visualizer-container {
+  width: 780px;
+  height: 780px;
+}
+
+body.overlay-active .hud-hologram-frame {
+  width: 780px;
+  height: 780px;
+  transform: scale(1.18);
+  filter: drop-shadow(0 0 28px rgba(255, 170, 0, 0.65));
+}
+
 /* Center Holographic Readout */
 .hud-center-readout {
   position: absolute;
@@ -290,7 +315,7 @@ body.hud-body {
   letter-spacing: 4px;
   color: var(--theme-primary-bright);
   text-shadow: var(--theme-glow);
-  transition: color 0.3s ease;
+  transition: color 0.05s ease;
 }
 
 .hud-state-subtext {

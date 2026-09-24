@@ -16,6 +16,8 @@ This roadmap tracks the development progression of the JARVIS personal assistant
 | **Phase 5** | Vision & Multimodal Architecture Audit | **AUDIT COMPLETE** | Audit Complete — Needs Fixes |
 | **Phase 5A**| Multimodal Pre-Implementation Dependency Audit | **AUDIT COMPLETE** | Audit Complete — Ready for Implementation |
 | **Phase 5B**| Multimodal Implementation | **NOT STARTED** | Pending Implementation Plan Execution |
+| **Phase 10**| Core Runtime Remediation & Hardening | **COMPLETE** | Production Verified; 246/246 Tests Passed |
+| **Phase 11**| Productization: Windows + Android Remote Client | **IN PROGRESS** | Stage 1 Complete (Remote Security & Pairing Hardened) |
 
 ---
 

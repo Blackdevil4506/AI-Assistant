@@ -74,7 +74,7 @@ async def web_search(query: str, max_results: int = 5) -> ToolResult:
             url   = r.get("href",  "")
             lines.append(f"{i}. {title}\n   {body}\n   {url}")
 
-        return ToolResult(status=ToolStatus.SUCCESS, data="\n\n").join(lines)
+        return ToolResult(status=ToolStatus.SUCCESS, data="\n\n".join(lines))
 
     return await loop.run_in_executor(None, _search)
 

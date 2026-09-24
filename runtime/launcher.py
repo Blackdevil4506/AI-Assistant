@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+import sys
 from typing import Any, List, Optional
 
 from jarvis.runtime.lifecycle     import HealthReport, ServiceModule, ServicePhase
@@ -165,7 +166,7 @@ class APIServerService(ServiceModule):
         try:
             import httpx
             async with httpx.AsyncClient(timeout=2.0) as c:
-                r = await c.get(f"http://127.0.0.1:{self._port}/health")
+                r = await c.get(f"http://127.0.0.1:{self._port}/api/health")
             ok = r.status_code == 200
         except Exception:
             ok = False
@@ -268,13 +269,13 @@ class JARVISLauncher:
         from jarvis.agent.ai.providers.gemini import GeminiProvider
 
         registry = ProviderRegistry()
-        registry.register(GeminiProvider(default_model="gemini-2.5-flash"))
+        registry.register(GeminiProvider(default_model="gemini-flash-latest"))
         
         ai_metrics = MetricsCollector()
         ai_quota = QuotaManager()
         ai_health = AIHealthMonitor(bus=bus)
         
-        for p in registry.all():
+        for p in registry.list():
             ai_health.register_provider(p)
             
         ai_router = AIRouter(
@@ -325,7 +326,7 @@ class JARVISLauncher:
         # ── FastAPI app ───────────────────────────────────────────────────────
         from jarvis.api.server  import create_app
         from jarvis.api.ws_hub  import hub as ws_hub
-        self._app = create_app()
+        self._app = create_app(pipeline=self._pipeline, agent=self._agent)
         self._app.state.pipeline  = self._pipeline
         self._app.state.agent     = self._agent
         self._app.state.hub       = ws_hub

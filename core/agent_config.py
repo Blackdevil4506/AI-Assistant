@@ -125,12 +125,94 @@ class AgentConfig(BaseSettings):
                 return [x.strip() for x in v.split(",")]
         return v
 
+    # ── Deterministic Credential Precedence ─────────────────────────────────────
+    @property
+    def effective_groq_api_key(self) -> str:
+        """
+        Deterministic precedence for Groq API credential:
+        1. Explicit JARVIS_AGENT_GROQ_API_KEY (from env or init)
+        2. Legacy JARVIS_GROQ_API_KEY (from env)
+        3. Config file / .env fallback via VoiceConfig
+        4. Empty string (unavailable / unconfigured)
+        """
+        if self.groq_api_key:
+            return self.groq_api_key.strip()
+        import os
+        legacy = os.getenv("JARVIS_GROQ_API_KEY", "").strip()
+        if legacy:
+            return legacy
+        try:
+            from jarvis.core.config import get_config
+            cfg = get_config()
+            if getattr(cfg, "groq_api_key", ""):
+                return cfg.groq_api_key.strip()
+        except Exception:
+            pass
+        return ""
+
+    @property
+    def effective_mistral_api_key(self) -> str:
+        """
+        Deterministic precedence for Mistral API credential:
+        1. Explicit JARVIS_AGENT_MISTRAL_API_KEY (from env or init)
+        2. Legacy JARVIS_MISTRAL_API_KEY (from env)
+        3. Empty string (unavailable / unconfigured)
+        """
+        if self.mistral_api_key:
+            return self.mistral_api_key.strip()
+        import os
+        legacy = os.getenv("JARVIS_MISTRAL_API_KEY", "").strip()
+        if legacy:
+            return legacy
+        return ""
+
+    def get_credential_diagnostics(self) -> dict[str, str]:
+        """
+        Safe runtime configuration diagnostic.
+        Returns safe string representations: PRESENT, UNCONFIGURED, or UNAVAILABLE.
+        NEVER returns or exposes the raw secret key.
+        """
+        groq_state = "PRESENT" if bool(self.effective_groq_api_key) else "UNCONFIGURED"
+        mistral_state = "PRESENT" if bool(self.effective_mistral_api_key) else "UNCONFIGURED"
+
+        engine = self.llm_engine.lower()
+        if engine == "groq":
+            provider_state = "AVAILABLE" if groq_state == "PRESENT" else "UNCONFIGURED"
+            active_model = self.groq_model
+            active_cred = groq_state
+        elif engine == "mistral":
+            provider_state = "AVAILABLE" if mistral_state == "PRESENT" else "UNCONFIGURED"
+            active_model = self.mistral_model
+            active_cred = mistral_state
+        elif engine == "hybrid":
+            if groq_state == "PRESENT" and mistral_state == "PRESENT":
+                provider_state = "AVAILABLE"
+            elif groq_state == "PRESENT" or mistral_state == "PRESENT":
+                provider_state = "AVAILABLE (DEGRADED)"
+            else:
+                provider_state = "UNCONFIGURED"
+            active_model = f"{self.groq_model} -> {self.mistral_model}"
+            active_cred = f"Groq:{groq_state},Mistral:{mistral_state}"
+        else:
+            provider_state = "UNAVAILABLE"
+            active_model = "unknown"
+            active_cred = "UNCONFIGURED"
+
+        return {
+            "llm_engine": self.llm_engine,
+            "provider_status": provider_state,
+            "active_model": active_model,
+            "groq_credential": groq_state,
+            "mistral_credential": mistral_state,
+            "active_credential": active_cred,
+        }
+
 
 _agent_cfg: Optional[AgentConfig] = None
 
 
-def get_agent_config() -> AgentConfig:
+def get_agent_config(reload: bool = False) -> AgentConfig:
     global _agent_cfg
-    if _agent_cfg is None:
+    if _agent_cfg is None or reload:
         _agent_cfg = AgentConfig()
     return _agent_cfg

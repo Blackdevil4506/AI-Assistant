@@ -857,6 +857,12 @@ class PlanExecutor:
             plan_id=state.plan.plan_id, step_id=step.step_id, error=message,
         )
 
+        # Record structured failure in step_context so subsequent steps or replanners can inspect it
+        state.step_context[f"{step.step_id}_error"] = message
+        if step.output_key:
+            state.step_context[step.output_key] = {"error": message, "status": "failed"}
+
+
         if step.step_type == StepType.CONFIRMATION:
             state.status         = ExecutionStatus.CANCELLED
             state.error          = message
@@ -1038,8 +1044,11 @@ class PlanExecutor:
                 merged["chain"] = upstream
         elif isinstance(upstream, dict):
             merged.update({k: v for k, v in upstream.items() if k not in merged})
-        elif isinstance(upstream, str) and "input" not in merged:
-            merged["input"] = upstream
+        elif isinstance(upstream, str):
+            if "content" not in merged and any(kw in tool_name for kw in ("write", "append", "save", "disk")):
+                merged["content"] = upstream
+            if "input" not in merged:
+                merged["input"] = upstream
         return merged
 
     # ── Result building ───────────────────────────────────────────────────────
@@ -1056,6 +1065,12 @@ class PlanExecutor:
 
         if state.status == ExecutionStatus.COMPLETED and not response and state.step_context:
             response = str(next(reversed(state.step_context.values())))
+        elif state.status == ExecutionStatus.FAILED and not response:
+            failed_step = state.plan.step_by_id(state.failed_step_id) if state.failed_step_id else None
+            tool_hint = f" while executing '{failed_step.tool_name}'" if (failed_step and failed_step.tool_name) else ""
+            response = f"I encountered an issue{tool_hint}, sir: {state.error or 'unknown failure'}."
+        elif state.status == ExecutionStatus.CANCELLED and not response:
+            response = "Operation was cancelled, sir."
 
         mission_id = state.mission.mission_id if state.mission else getattr(plan, "mission_id", None)
 

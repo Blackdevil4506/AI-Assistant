@@ -136,7 +136,7 @@ async def get_system_info(detail: str = "overview") -> ToolResult:
                 status = "charging" if bat.power_plugged else "on battery"
                 lines.append(f"Battery: {bat.percent:.0f}% ({status})")
 
-        return ToolResult(status=ToolStatus.SUCCESS, data="\n").join(lines) if lines else "No data available."
+        return ToolResult(status=ToolStatus.SUCCESS, data="\n".join(lines)) if lines else ToolResult(status=ToolStatus.SUCCESS, data="No data available.")
 
     return await loop.run_in_executor(None, _collect)
 
@@ -284,7 +284,7 @@ async def list_processes(filter_name: str = "", top_n: int = 10) -> ToolResult:
                 f"{p['pid']:>6}  {p['name']:<30}  "
                 f"{p.get('cpu_percent', 0):>5.1f}  {ram_mb:>7}"
             )
-        return ToolResult(status=ToolStatus.SUCCESS, data="\n").join(lines)
+        return ToolResult(status=ToolStatus.SUCCESS, data="\n".join(lines))
 
     return await loop.run_in_executor(None, _list)
 

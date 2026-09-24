@@ -218,11 +218,15 @@ class WSHub:
         """Accept a new WebSocket connection. Returns the assigned client_id."""
         async with self._lock:
             if len(self._clients) >= self._max:
-                await ws.accept()
+                from starlette.websockets import WebSocketState
+                if ws.client_state != WebSocketState.CONNECTED:
+                    await ws.accept()
                 await ws.close(code=1013, reason="Max clients reached")
                 raise RuntimeError("WSHub at max capacity")
 
-            await ws.accept()
+            from starlette.websockets import WebSocketState
+            if ws.client_state != WebSocketState.CONNECTED:
+                await ws.accept()
             cid    = str(uuid.uuid4())[:8]
             client = WSClient(
                 id=cid, ws=ws,

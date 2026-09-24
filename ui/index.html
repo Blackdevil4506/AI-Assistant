@@ -61,8 +61,11 @@
         <div class="hud-reticle-ring ring-middle"></div>
         <div class="hud-reticle-ring ring-inner"></div>
 
-        <!-- Canvas for Reactive Arc Core & Waveforms -->
-        <canvas id="visualizerCanvas" width="700" height="700"></canvas>
+        <!-- Hologram Visualizer Frame (Phase 10.2.21) -->
+        <iframe id="hologramFrame" class="hud-hologram-frame" src="./jarvis-core.html?embed=1" title="JARVIS Hologram Core"></iframe>
+
+        <!-- Fallback Canvas for Waveforms -->
+        <canvas id="visualizerCanvas" width="700" height="700" style="display: none;"></canvas>
 
         <!-- Dynamic Holographic Status Readout -->
         <div class="hud-center-readout">

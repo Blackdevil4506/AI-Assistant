@@ -6,7 +6,7 @@
  * Hardware Status Bar, and Fullscreen Overlay.
  */
 
-import { HUDVisualizer } from './visualizer.js';
+import { HologramVisualizer } from './hologram_visualizer.js';
 import { JarvisWSClient } from './ws_client.js';
 import { HUDTerminal } from './terminal.js';
 import { HUDSettings } from './settings.js';
@@ -18,8 +18,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const apiBase = `http://${apiHost}:8765`;
   const wsUrl = `ws://${apiHost}:8765/ws`;
 
-  // 1. Initialize Subsystems
-  const visualizer = new HUDVisualizer('visualizerCanvas');
+  // 1. Initialize Subsystems (Phase 10.2.21 Hologram Visualizer)
+  const visualizer = new HologramVisualizer('hologramFrame');
+  window.__JARVIS_VISUALIZER__ = visualizer;
   const wsClient = new JarvisWSClient(wsUrl);
   const terminal = new HUDTerminal(wsClient);
   const settings = new HUDSettings(apiBase);
@@ -41,16 +42,27 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // Pipeline state changes: listening, thinking, speaking, idle
+  let lastTranscribedText = '';
   wsClient.on('pipeline.state', (data) => {
     const state = data.state || 'idle';
     visualizer.setState(state);
     if (modeVal) modeVal.innerText = state.toUpperCase();
+    // Scope transcript deduplication to turn/state lifecycle
+    if (state === 'idle' || state === 'speaking' || state === 'follow_up') {
+      lastTranscribedText = '';
+    }
   });
 
-  // Live transcript
+  // Live transcript: sync to hologram subtext and push spoken input to terminal history
   wsClient.on('pipeline.transcript', (data) => {
     if (data.text) {
-      visualizer.setState('listening', `STT: "${data.text}"`);
+      const cleanText = data.text.trim();
+      visualizer.setState('listening', `STT: "${cleanText}"`);
+      // Only append if not a duplicate of immediate previous transcript in current turn
+      if (cleanText && cleanText !== lastTranscribedText) {
+        lastTranscribedText = cleanText;
+        terminal.addMessage('user', cleanText);
+      }
     }
   });
 
@@ -70,11 +82,24 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Tool executions
+  // Tool executions telemetry
   wsClient.on('agent.tool_calls', (data) => {
-    const calls = data.tools || [];
-    const names = calls.map((c) => (typeof c === 'string' ? c : c.name || 'tool')).join(', ');
-    terminal.addMessage('system', `Executing tool: ${names}`, 'TOOL');
+    const rawCalls = data.tools || data.calls || [];
+    const calls = Array.isArray(rawCalls) ? rawCalls : [rawCalls];
+    const names = calls.map((c) => {
+      if (typeof c === 'string') return c;
+      if (c && typeof c.name === 'string') return c.name;
+      if (c && c.function && typeof c.function.name === 'string') return c.function.name;
+      return 'tool';
+    });
+    const toolSummary = names.length > 0 ? names.join(', ') : 'runtime_tool';
+    
+    // Update HUD subtext concisely
+    const subtextEl = document.getElementById('hudStateSubtext');
+    if (subtextEl) {
+      subtextEl.innerText = `EXECUTING: ${toolSummary}`;
+    }
+    terminal.addMessage('system', `EXECUTING: ${toolSummary}`, 'TOOL');
   });
 
   // Safety confirmation required
@@ -83,10 +108,15 @@ document.addEventListener('DOMContentLoaded', () => {
     terminal.showConfirmation(data.action_id, data.description);
   });
 
-  // TTS End -> transition to follow-up or idle handled by pipeline.state / follow_up
+  // TTS End -> transition to follow-up or idle immediately without lag
   wsClient.on('pipeline.tts_end', () => {
-    // If follow_up not active, visualizer will receive pipeline.state event
-    // Keep fallback in case no state arrives
+    visualizer.setAudioEnergy(0.0);
+  });
+
+  // Pipeline on-hold state
+  wsClient.on('pipeline.on_hold', (data) => {
+    visualizer.setState('on_hold', data?.reason || 'System on hold.');
+    if (modeVal) modeVal.innerText = 'ON_HOLD';
   });
 
   // Phase 10.2.18: Live audio spectrum bands from VoicePipeline (max 30 FPS)
@@ -106,9 +136,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Phase 10.2.18: Conversational follow-up dwell events
+  // Conversational follow-up dwell events
   wsClient.on('pipeline.follow_up_start', (data) => {
-    visualizer.setState('follow_up', 'Listening for follow-up...');
+    visualizer.setState('follow_up', 'AWAITING FOLLOW-UP...');
     if (modeVal) modeVal.innerText = 'FOLLOW_UP';
   });
 
@@ -117,9 +147,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (modeVal) modeVal.innerText = 'IDLE';
   });
 
-  // Phase 10.2.18: Barge-in interruption feedback
+  // Full-duplex barge-in interruption feedback
   wsClient.on('pipeline.barge_in', (data) => {
     visualizer.setState('listening', `Interrupted (${data.reason || 'barge-in'}).`);
+    visualizer.setAudioEnergy(0.0);
+    terminal.addMessage('system', `[Interrupted (${data.reason || 'barge-in'})]`, 'INTERRUPT');
     if (modeVal) modeVal.innerText = 'LISTENING';
   });
 

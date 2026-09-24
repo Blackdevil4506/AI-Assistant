@@ -67,7 +67,20 @@ class AgentCore:
         self._memory     = memory
         self._reasoning  = reasoning
         self._router     = router
-        self._llm        = build_llm(cfg) if not router else None
+        self._llm_status = "AVAILABLE"
+        try:
+            self._llm = build_llm(cfg, bus=bus)
+            if router:
+                self._llm_status = "ROUTER_MANAGED"
+        except Exception as exc:
+            self._llm = None
+            self._llm_status = f"UNCONFIGURED: {exc}"
+            if bus and hasattr(bus, "emit"):
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(bus.emit("agent.llm_unavailable", reason=str(exc)))
+                except RuntimeError:
+                    pass
         self._dispatcher = ToolDispatcher(bus, confirm_timeout_s=cfg.confirm_timeout_s)
         self._turn_tools: List[str] = []
 
@@ -132,6 +145,16 @@ class AgentCore:
         logger.info("ReasoningEngine attached to AgentCore.")
 
     @property
+    def llm_status(self) -> str:
+        """Return diagnostic status string of LLM engine."""
+        return self._llm_status
+
+    @property
+    def is_llm_available(self) -> bool:
+        """Return True if an LLM client or router is active."""
+        return self._llm is not None or self._router is not None
+
+    @property
     def memory(self) -> "Optional[MemoryManager]":
         """Return the attached MemoryManager, or None if unconfigured."""
         return self._memory
@@ -160,14 +183,51 @@ class AgentCore:
         Single-prompt LLM adapter matching ReasoningEngine's LLMCallable
         signature. Wraps the same LLM client AgentCore already uses for
         the legacy agentic loop — no second LLM client is created.
+        Includes conversation history and system prompt so conversational steps
+        possess full dynamic reasoning context.
         """
+        from jarvis.agent.prompt import build_system_prompt
+
+        if self._memory:
+            try:
+                ctx = await self._memory.get_context(prompt)
+                memory_ctx_str = ctx.to_prompt_block() if not ctx.is_empty() else None
+                user_msg = {"role": "user", "content": prompt}
+                if images:
+                    user_msg["images"] = images
+                messages_tail = ctx.recent_turns + [user_msg]
+            except Exception:
+                memory_ctx_str = None
+                user_msg = {"role": "user", "content": prompt}
+                if images:
+                    user_msg["images"] = images
+                messages_tail = [user_msg]
+        else:
+            memory_ctx_str = None
+            user_msg = {"role": "user", "content": prompt}
+            if images:
+                user_msg["images"] = images
+            messages_tail = self._history + [user_msg]
+
+        system_prompt = await build_system_prompt(
+            user_name   = self._cfg.user_name,
+            user_domain = self._cfg.user_domain,
+            memory_ctx  = memory_ctx_str,
+        )
+        full_messages = [{"role": "system", "content": system_prompt}] + messages_tail
+
         if self._router:
             from jarvis.agent.ai.provider import AIRequest, AIMessage
             from jarvis.agent.ai.router import RoutingRequest, RoutingStrategy
             from jarvis.agent.ai.provider import ProviderCapability
 
+            ai_messages = [
+                AIMessage(role=m["role"], content=m.get("content", ""), images=m.get("images"))
+                for m in full_messages
+            ]
+
             req = AIRequest(
-                messages=[AIMessage(role="user", content=prompt, images=images)],
+                messages=ai_messages,
                 max_tokens=self._cfg.max_tokens,
                 temperature=self._cfg.temperature,
             )
@@ -183,16 +243,32 @@ class AgentCore:
                 preferred_provider=getattr(self._cfg, "provider", None),
                 required_capabilities=caps,
             )
-            response = await self._router.generate(routing_req)
-            return response.text or ""
+            try:
+                response = await self._router.generate(routing_req)
+                if response and response.text:
+                    return response.text
+            except Exception as exc:
+                logger.warning(f"Router generate failed ({exc}) — falling back to primary LLM client.")
 
-        response = await self._llm.complete(
-            messages    = [{"role": "user", "content": prompt}],
-            tools       = None,
-            max_tokens  = self._cfg.max_tokens,
-            temperature = self._cfg.temperature,
-        )
-        return response.text or ""
+        if not self._llm:
+            logger.warning("AgentCore.llm_call invoked with no active LLM or router.")
+            return "Sir, my language generation systems are currently offline."
+
+        try:
+            response = await self._llm.complete(
+                messages    = full_messages,
+                tools       = None,
+                max_tokens  = self._cfg.max_tokens,
+                temperature = self._cfg.temperature,
+            )
+            return response.text or ""
+        except TimeoutError:
+            logger.warning("AgentCore.llm_call timed out.")
+            return "Sir, the language generation request timed out."
+        except Exception as exc:
+            logger.error(f"AgentCore.llm_call error: {exc}", exc_info=True)
+            self._llm_status = f"ERROR: {exc}"
+            return "Sir, an error occurred while generating a response from the language model."
 
 
     async def confirm(self, message: str, action_id: str) -> bool:
@@ -239,30 +315,74 @@ class AgentCore:
         img_info = f" with {len(images)} image(s)" if images else ""
         logger.info(f"Agent received: '{user_text}'{img_info}")
 
+        # Reset transient state to avoid contaminating subsequent turns
+        self._turn_state.reset_for_new_turn()
+        self._turn_tools = []
+        turn_completed_normally = False
+
         # Connection Point 1 — notify memory layer that a new turn is starting (text only)
         if self._memory:
-            await self._memory.on_turn_start(user_text)
+            try:
+                await self._memory.on_turn_start(user_text)
+            except Exception as exc:
+                logger.warning(f"Memory on_turn_start error: {exc}")
 
         await self._bus.emit("agent.thinking", text=user_text, has_images=bool(images))
 
         response = "I encountered an error processing that request, sir. Please try again."
         try:
             response = await self._run(user_text, images=images)
+            turn_completed_normally = True
+        except asyncio.CancelledError:
+            response = "Request cancelled, sir."
+            logger.info("AgentCore.handle cancelled — propagating cleanly.")
+            raise
         except Exception as exc:
             logger.error(f"AgentCore.handle error: {exc}", exc_info=True)
+            response = f"I encountered an error processing that request, sir: {exc}"
         finally:
             # Connection Point 3 — hand completed turn to memory layer (text only, raw images never stored)
             if self._memory:
-                await self._memory.on_turn_end(user_text, response, list(self._turn_tools))
+                try:
+                    await self._memory.on_turn_end(user_text, response, list(self._turn_tools))
+                except Exception as exc:
+                    logger.warning(f"Memory on_turn_end error: {exc}")
 
-        duration = time.monotonic() - t0
-        logger.info(f"Agent responded in {duration:.2f}s: '{response[:100]}'")
-        await self._bus.emit("agent.response", text=response, duration_s=duration)
+            duration = time.monotonic() - t0
+            logger.info(f"Agent responded in {duration:.2f}s: '{response[:100]}'")
+            try:
+                await self._bus.emit(
+                    "agent.response",
+                    text=response,
+                    duration_s=duration,
+                    success=turn_completed_normally,
+                )
+            except Exception:
+                pass
 
-        # Update ephemeral turn state
-        self._turn_state.last_response = response
-        self._turn_state.last_turn_ts = time.monotonic()
-        self._turn_state.turn_count += 1
+            # Update ephemeral turn state and history
+            self._turn_state.last_user_text = user_text
+            self._turn_state.last_response = response
+            self._turn_state.last_turn_ts = time.monotonic()
+            self._turn_state.turn_count += 1
+
+            if user_text:
+                self._history.append({"role": "user", "content": user_text})
+            if response:
+                self._history.append({"role": "assistant", "content": response})
+            self._trim_history()
+
+            # Guaranteed terminal presence transition: never leave assistant stuck in THINKING
+            try:
+                from jarvis.ui.presence import presence_manager
+                # Return presence safely to IDLE if no follow up is pending
+                if not getattr(self, "_active_cognitive_stream", None):
+                    await presence_manager.transition_to(
+                        presence_manager.state.__class__.IDLE if hasattr(presence_manager, "state") else "IDLE",
+                        trigger="turn_complete",
+                    )
+            except Exception:
+                pass
 
         return response
 
@@ -489,25 +609,24 @@ class AgentCore:
 
         # Check intent to distinguish informational vs action request
         is_action_request = False
-        try:
-            from jarvis.reasoning.intent import IntentClassifier
-            from jarvis.memory.types import MemoryContext
-            classifier = IntentClassifier()
-            # Fast-path classification without LLM call
-            res = classifier._fast_path(user_text)
-            if res.intent.value in action_intent_categories:
-                is_action_request = True
-        except Exception:
-            # Fallback heuristic if classifier import fails
-            action_keywords = (
-                "open ", "launch ", "start ", "run ", "close ", "kill ",
-                "delete ", "create ", "make ", "move ", "copy ", "rename ",
-                "write ", "send ", "email ", "message ", "schedule ", "remind ",
-                "automate ", "macro ", "scan ", "hack ", "reboot ", "shutdown "
-            )
-            lower_text = user_text.lower().strip()
-            if any(lower_text.startswith(kw) or f" {kw}" in lower_text for kw in action_keywords):
-                is_action_request = True
+        action_keywords = (
+            "open ", "launch ", "start ", "run ", "close ", "kill ",
+            "delete ", "create ", "make ", "move ", "copy ", "rename ",
+            "write ", "send ", "email ", "message ", "schedule ", "remind ",
+            "automate ", "macro ", "scan ", "hack ", "reboot ", "shutdown "
+        )
+        lower_text = user_text.lower().strip()
+        if any(lower_text.startswith(kw) or f" {kw}" in lower_text for kw in action_keywords):
+            is_action_request = True
+        else:
+            try:
+                from jarvis.reasoning.intent import IntentClassifier
+                classifier = IntentClassifier()
+                res = classifier._fast_path(user_text)
+                if res and res.intent.value in action_intent_categories:
+                    is_action_request = True
+            except Exception:
+                pass
 
         if is_action_request:
             return (

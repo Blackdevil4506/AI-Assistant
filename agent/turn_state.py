@@ -16,6 +16,7 @@ class ConversationTurnState:
     """Ephemeral conversation turn state tracking."""
 
     last_turn_id: Optional[str] = None
+    last_user_text: Optional[str] = None
     last_response: Optional[str] = None
     active_plan_id: Optional[str] = None
     active_stream_id: Optional[str] = None
@@ -31,6 +32,12 @@ class ConversationTurnState:
         self.awaiting_clarification = False
         self.clarification_prompt = None
         self.pending_confirmation_id = None
+
+    def reset_for_new_turn(self) -> None:
+        """Reset transient turn fields to prevent contamination across turns."""
+        self.clear_pending()
+        self.active_plan_id = None
+        self.active_stream_id = None
 
     def set_pending_confirmation(self, action_id: str, action_desc: Optional[str] = None) -> None:
         """Set a pending action confirmation."""

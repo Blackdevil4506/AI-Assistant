@@ -15,8 +15,8 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
     def __init__(
         self,
         api_key: Optional[str] = None,
-        model_name: str = "models/text-embedding-004",
-        dimension: int = 768,
+        model_name: str = "models/gemini-embedding-001",
+        dimension: int = 3072,
     ) -> None:
         self._api_key = api_key or os.getenv("GEMINI_API_KEY", "")
         self._model_name = model_name

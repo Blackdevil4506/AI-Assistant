@@ -783,12 +783,14 @@ def _resolve_tool(
 
     cat    = intent.intent
     ents   = intent.entities
-    text   = intent.raw_text.lower()
+    raw    = intent.raw_text
+    text   = raw.lower()
 
     mapping: Dict[str, tuple[str, Dict[str, Any]]] = {
         IntentCategory.SYSTEM_CONTROL: _resolve_system(text, ents),
         IntentCategory.FILE_OPERATION: _resolve_file(text, ents),
-        IntentCategory.MEMORY_OPERATION: _resolve_memory(text, ents),
+        IntentCategory.WEB_SEARCH: _resolve_web(text, ents),
+        IntentCategory.MEMORY_OPERATION: _resolve_memory(text, raw, ents),
         IntentCategory.VOICE_CONTROL: _resolve_voice(text),
     }
 
@@ -799,6 +801,14 @@ def _resolve_tool(
 
 
 def _resolve_system(text: str, ents: Dict) -> tuple[Optional[str], Dict]:
+    # Datetime requests
+    if any(w in text for w in ("what time", "what's the time", "current time", "what date", "what is today's date", "what's today's date", "tell me the time", "tell me the date")):
+        return "get_datetime", {}
+    if any(w in text for w in ("cpu usage", "ram usage", "system performance", "system resource", "system info", "resource usage", "memory usage")):
+        detail = "cpu" if "cpu" in text else ("ram" if "ram" in text else "overview")
+        return "get_system_info", {"detail": detail}
+    if any(w in text for w in ("list missions", "active missions", "what missions", "show missions")):
+        return "list_active_missions", {}
     if any(w in text for w in ("open", "launch", "start")):
         return "launch_app", {"app_name": ents.get("app_name", "")}
     if any(w in text for w in ("close", "exit", "quit")):
@@ -842,10 +852,26 @@ def _resolve_system(text: str, ents: Dict) -> tuple[Optional[str], Dict]:
     return None, {}
 
 
+def _resolve_web(text: str, ents: Dict) -> tuple[Optional[str], Dict]:
+    query = ents.get("query")
+    if not query:
+        # Fallback extract query from text
+        for prefix in ("search for", "search online for", "search the web for", "search", "look up", "research", "find information about", "find information on"):
+            if prefix in text:
+                query = text.split(prefix, 1)[1].strip()
+                break
+    if not query:
+        query = text
+    return "web_search", {"query": query}
+
+
 def _resolve_file(text: str, ents: Dict) -> tuple[Optional[str], Dict]:
     path = ents.get("file_path", "")
     if any(w in text for w in ("delete", "remove")):
         return "delete_file", {"path": path}
+    if any(w in text for w in ("write", "save", "create")) and any(w in text for w in ("file", "to file")):
+        content = ents.get("content", "")
+        return "write_file", {"path": path or "output.txt", "content": content}
     if any(w in text for w in ("find", "search for", "look for")):
         return "find_files", {"root": "~/", "pattern": path or "*"}
     if any(w in text for w in ("list", "show")):
@@ -855,8 +881,23 @@ def _resolve_file(text: str, ents: Dict) -> tuple[Optional[str], Dict]:
     return None, {}
 
 
-def _resolve_memory(text: str, ents: Dict) -> tuple[Optional[str], Dict]:
-    # Resolved at manager level — no direct tool mapping
+def _resolve_memory(text: str, raw: str, ents: Dict) -> tuple[Optional[str], Dict]:
+    if any(w in text for w in ("remember that", "remember this", "note that", "save to memory")):
+        content = ""
+        for prefix in ("remember that", "remember this", "note that", "save to memory"):
+            if prefix in text:
+                idx = text.find(prefix) + len(prefix)
+                content = raw[idx:].strip(" :,-.")
+                break
+        return "remember_fact", {"content": content or raw}
+    if any(w in text for w in ("search memory", "search memories", "what do you remember about", "recall")):
+        query = ""
+        for prefix in ("search memory for", "search memories for", "what do you remember about", "recall"):
+            if prefix in text:
+                idx = text.find(prefix) + len(prefix)
+                query = raw[idx:].strip(" :,-.")
+                break
+        return "search_memories", {"query": query or raw}
     return None, {}
 
 

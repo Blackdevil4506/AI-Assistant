@@ -92,10 +92,18 @@ class GroqLLM(LLMClient):
         mixtral-8x7b-32768               32k ctx ✓
     """
 
-    def __init__(self, api_key: str, model: str = "llama-3.3-70b-versatile") -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "llama-3.3-70b-versatile",
+        bus: Any = None,
+        timeout_s: float = 30.0,
+    ) -> None:
         from groq import AsyncGroq  # type: ignore
         self._client = AsyncGroq(api_key=api_key)
         self._model  = model
+        self._bus    = bus
+        self._timeout_s = timeout_s
         logger.info(f"GroqLLM initialised | model={model}")
 
     async def complete(
@@ -104,8 +112,21 @@ class GroqLLM(LLMClient):
         tools:       Optional[List[Dict]] = None,
         max_tokens:  int   = 512,
         temperature: float = 0.7,
+        timeout_s:   Optional[float] = None,
     ) -> LLMResponse:
         t0 = time.monotonic()
+        req_timeout = timeout_s or self._timeout_s
+
+        if self._bus and hasattr(self._bus, "emit"):
+            try:
+                await self._bus.emit(
+                    "llm.request_started",
+                    provider="groq",
+                    model=self._model,
+                    tool_count=len(tools) if tools else 0,
+                )
+            except Exception:
+                pass
 
         kwargs: Dict[str, Any] = {
             "model":       self._model,
@@ -118,10 +139,61 @@ class GroqLLM(LLMClient):
             kwargs["tool_choice"] = "auto"
 
         try:
-            resp = await self._client.chat.completions.create(**kwargs)
+            resp = await asyncio.wait_for(
+                self._client.chat.completions.create(**kwargs),
+                timeout=req_timeout,
+            )
+        except asyncio.CancelledError:
+            duration_ms = (time.monotonic() - t0) * 1000
+            if self._bus and hasattr(self._bus, "emit"):
+                try:
+                    await self._bus.emit(
+                        "llm.request_cancelled",
+                        provider="groq",
+                        model=self._model,
+                        duration_ms=duration_ms,
+                    )
+                except Exception:
+                    pass
+            logger.info("GroqLLM request cancelled — unwinding task cleanly.")
+            raise
+        except asyncio.TimeoutError as exc:
+            duration_ms = (time.monotonic() - t0) * 1000
+            if self._bus and hasattr(self._bus, "emit"):
+                try:
+                    await self._bus.emit(
+                        "llm.request_failed",
+                        provider="groq",
+                        model=self._model,
+                        error_category="timeout",
+                        duration_ms=duration_ms,
+                    )
+                except Exception:
+                    pass
+            raise TimeoutError(f"Groq request timed out after {req_timeout}s") from exc
         except Exception as exc:
-            raise RuntimeError(f"Groq API error: {exc}") from exc
+            duration_ms = (time.monotonic() - t0) * 1000
+            err_str = str(exc)
+            err_cat = "network_error"
+            if "auth" in err_str.lower() or "api_key" in err_str.lower() or "401" in err_str or "unauthorized" in err_str.lower():
+                err_cat = "authentication_error"
+            elif "rate" in err_str.lower() or "429" in err_str:
+                err_cat = "rate_limit_error"
 
+            if self._bus and hasattr(self._bus, "emit"):
+                try:
+                    await self._bus.emit(
+                        "llm.request_failed",
+                        provider="groq",
+                        model=self._model,
+                        error_category=err_cat,
+                        duration_ms=duration_ms,
+                    )
+                except Exception:
+                    pass
+            raise RuntimeError(f"Groq API error ({err_cat}): {exc}") from exc
+
+        duration_ms = (time.monotonic() - t0) * 1000
         msg    = resp.choices[0].message
         usage  = resp.usage or type("U", (), {"prompt_tokens": 0, "completion_tokens": 0})()
 
@@ -138,6 +210,19 @@ class GroqLLM(LLMClient):
                     name      = tc.function.name,
                     arguments = args,
                 ))
+
+        if self._bus and hasattr(self._bus, "emit"):
+            try:
+                await self._bus.emit(
+                    "llm.request_completed",
+                    provider="groq",
+                    model=self._model,
+                    duration_ms=duration_ms,
+                    has_tool_calls=len(tool_calls) > 0,
+                    success=True,
+                )
+            except Exception:
+                pass
 
         return LLMResponse(
             content           = msg.content,
@@ -161,10 +246,21 @@ class MistralLLM(LLMClient):
         open-mixtral-8x22b      64k ctx ✓
     """
 
-    def __init__(self, api_key: str, model: str = "mistral-large-latest") -> None:
-        from mistralai import Mistral  # type: ignore
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "mistral-large-latest",
+        bus: Any = None,
+        timeout_s: float = 30.0,
+    ) -> None:
+        try:
+            from mistralai import Mistral  # type: ignore
+        except (ImportError, AttributeError):
+            from mistralai.client.sdk import Mistral  # type: ignore
         self._client = Mistral(api_key=api_key)
         self._model  = model
+        self._bus    = bus
+        self._timeout_s = timeout_s
         logger.info(f"MistralLLM initialised | model={model}")
 
     async def complete(
@@ -173,9 +269,22 @@ class MistralLLM(LLMClient):
         tools:       Optional[List[Dict]] = None,
         max_tokens:  int   = 512,
         temperature: float = 0.7,
+        timeout_s:   Optional[float] = None,
     ) -> LLMResponse:
         import json as _json
         t0 = time.monotonic()
+        req_timeout = timeout_s or self._timeout_s
+
+        if self._bus and hasattr(self._bus, "emit"):
+            try:
+                await self._bus.emit(
+                    "llm.request_started",
+                    provider="mistral",
+                    model=self._model,
+                    tool_count=len(tools) if tools else 0,
+                )
+            except Exception:
+                pass
 
         kwargs: Dict[str, Any] = {
             "model":       self._model,
@@ -188,10 +297,61 @@ class MistralLLM(LLMClient):
             kwargs["tool_choice"] = "auto"
 
         try:
-            resp = await self._client.chat.complete_async(**kwargs)
+            resp = await asyncio.wait_for(
+                self._client.chat.complete_async(**kwargs),
+                timeout=req_timeout,
+            )
+        except asyncio.CancelledError:
+            duration_ms = (time.monotonic() - t0) * 1000
+            if self._bus and hasattr(self._bus, "emit"):
+                try:
+                    await self._bus.emit(
+                        "llm.request_cancelled",
+                        provider="mistral",
+                        model=self._model,
+                        duration_ms=duration_ms,
+                    )
+                except Exception:
+                    pass
+            logger.info("MistralLLM request cancelled — unwinding task cleanly.")
+            raise
+        except asyncio.TimeoutError as exc:
+            duration_ms = (time.monotonic() - t0) * 1000
+            if self._bus and hasattr(self._bus, "emit"):
+                try:
+                    await self._bus.emit(
+                        "llm.request_failed",
+                        provider="mistral",
+                        model=self._model,
+                        error_category="timeout",
+                        duration_ms=duration_ms,
+                    )
+                except Exception:
+                    pass
+            raise TimeoutError(f"Mistral request timed out after {req_timeout}s") from exc
         except Exception as exc:
-            raise RuntimeError(f"Mistral API error: {exc}") from exc
+            duration_ms = (time.monotonic() - t0) * 1000
+            err_str = str(exc)
+            err_cat = "network_error"
+            if "auth" in err_str.lower() or "api_key" in err_str.lower() or "401" in err_str or "unauthorized" in err_str.lower():
+                err_cat = "authentication_error"
+            elif "rate" in err_str.lower() or "429" in err_str:
+                err_cat = "rate_limit_error"
 
+            if self._bus and hasattr(self._bus, "emit"):
+                try:
+                    await self._bus.emit(
+                        "llm.request_failed",
+                        provider="mistral",
+                        model=self._model,
+                        error_category=err_cat,
+                        duration_ms=duration_ms,
+                    )
+                except Exception:
+                    pass
+            raise RuntimeError(f"Mistral API error ({err_cat}): {exc}") from exc
+
+        duration_ms = (time.monotonic() - t0) * 1000
         msg        = resp.choices[0].message
         tool_calls = []
 
@@ -215,6 +375,19 @@ class MistralLLM(LLMClient):
                 for b in content
             )
 
+        if self._bus and hasattr(self._bus, "emit"):
+            try:
+                await self._bus.emit(
+                    "llm.request_completed",
+                    provider="mistral",
+                    model=self._model,
+                    duration_ms=duration_ms,
+                    has_tool_calls=len(tool_calls) > 0,
+                    success=True,
+                )
+            except Exception:
+                pass
+
         return LLMResponse(
             content    = content,
             tool_calls = tool_calls,
@@ -228,9 +401,10 @@ class MistralLLM(LLMClient):
 class HybridLLM(LLMClient):
     """Tries Groq; automatically falls back to Mistral on error."""
 
-    def __init__(self, primary: GroqLLM, fallback: MistralLLM) -> None:
+    def __init__(self, primary: GroqLLM, fallback: MistralLLM, bus: Any = None) -> None:
         self._primary  = primary
         self._fallback = fallback
+        self._bus      = bus
         self._fail_streak = 0
         self._FAILOVER_THRESHOLD = 3
 
@@ -242,6 +416,8 @@ class HybridLLM(LLMClient):
             result = await self._primary.complete(messages, tools, **kwargs)
             self._fail_streak = 0
             return result
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             self._fail_streak += 1
             logger.warning(f"Groq failed (streak={self._fail_streak}): {exc} — trying Mistral")
@@ -250,30 +426,32 @@ class HybridLLM(LLMClient):
 
 # ── Factory ───────────────────────────────────────────────────────────────────
 
-def build_llm(cfg) -> LLMClient:
-    """Build the LLM client from AgentConfig."""
+def build_llm(cfg, bus: Any = None) -> LLMClient:
+    """Build the LLM client from AgentConfig, optionally wiring EventBus telemetry."""
 
     def _groq():
-        key = cfg.groq_api_key
+        key = getattr(cfg, "effective_groq_api_key", getattr(cfg, "groq_api_key", ""))
         if not key:
             # Try falling back to the voice groq key
             from jarvis.core.config import get_config
             key = get_config().groq_api_key
         if not key:
-            raise ValueError("No Groq API key found. Set JARVIS_GROQ_API_KEY in .env")
-        return GroqLLM(api_key=key, model=cfg.groq_model)
+            raise ValueError("No Groq API key found. Set JARVIS_AGENT_GROQ_API_KEY or JARVIS_GROQ_API_KEY in .env")
+        return GroqLLM(api_key=key, model=cfg.groq_model, bus=bus)
 
     def _mistral():
-        if not cfg.mistral_api_key:
+        key = getattr(cfg, "effective_mistral_api_key", getattr(cfg, "mistral_api_key", ""))
+        if not key:
             raise ValueError("No Mistral API key. Set JARVIS_AGENT_MISTRAL_API_KEY in .env")
-        return MistralLLM(api_key=cfg.mistral_api_key, model=cfg.mistral_model)
+        return MistralLLM(api_key=key, model=cfg.mistral_model, bus=bus)
 
     if cfg.llm_engine == "groq":
         return _groq()
     if cfg.llm_engine == "mistral":
         return _mistral()
     if cfg.llm_engine == "hybrid":
-        return HybridLLM(primary=_groq(), fallback=_mistral())
+        return HybridLLM(primary=_groq(), fallback=_mistral(), bus=bus)
 
     logger.warning(f"Unknown llm_engine='{cfg.llm_engine}' — defaulting to Groq")
     return _groq()
+

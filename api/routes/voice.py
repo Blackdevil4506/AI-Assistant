@@ -48,9 +48,8 @@ async def speak(
     pipeline = request.app.state.pipeline
 
     if body.interrupt and pipeline.is_speaking:
-        # Signal the interrupt event so the playback loop stops early
-        pipeline._interrupt.set()
-        await asyncio.sleep(0.1)  # brief pause for the audio to stop
+        pipeline.interrupt()
+        await asyncio.sleep(0.05)
 
     asyncio.create_task(pipeline.speak(body.text))
     return SpeakResponse(queued=True, message="TTS queued")
@@ -118,7 +117,7 @@ async def interrupt(request: Request, _auth: AuthRequired):
     """
     pipeline = request.app.state.pipeline
     if pipeline.is_speaking:
-        pipeline._interrupt.set()
+        pipeline.interrupt()
         return OKResponse(message="Interrupt signal sent")
     return OKResponse(message="Not speaking — no-op")
 
@@ -141,7 +140,6 @@ async def wake_words(request: Request, _auth: AuthRequired) -> dict:
 @router.websocket("/ws")
 async def websocket_endpoint(
     ws:    WebSocket,
-    request: Request,
     token: Annotated[Optional[str], Query()] = None,
     label: Annotated[Optional[str], Query()] = None,
 ):
@@ -167,31 +165,71 @@ async def websocket_endpoint(
         subscribe {"events": [...]}  → filter to specific event types
         label     {"label": "..."}   → set human-readable client name
     """
-    if not await verify_ws_token(token):
-        await ws.accept()
+    client_host = ws.client.host if ws.client else None
+    cfg = ws.app.state.api_cfg
+
+    # Check query param auth first (if provided)
+    authenticated = False
+    device_id = None
+    if token:
+        valid, dev_id = await verify_ws_token(token)
+        if valid:
+            authenticated = True
+            device_id = dev_id
+
+    # If remote access is disabled and connecting from loopback without master token -> allow
+    if not cfg.remote_access_enabled and not cfg.api_token:
+        from jarvis.api.auth import is_loopback_client
+        if is_loopback_client(client_host):
+            authenticated = True
+            device_id = "localhost"
+
+    await ws.accept()
+
+    # If not yet authenticated, give client a 5-second window to send an 'auth' message
+    if not authenticated:
+        try:
+            auth_raw = await asyncio.wait_for(ws.receive_text(), timeout=5.0)
+            import json
+            auth_msg = json.loads(auth_raw)
+            if auth_msg.get("type") == "auth":
+                provided_token = auth_msg.get("data", {}).get("token") or auth_msg.get("token")
+                valid, dev_id = await verify_ws_token(provided_token)
+                if valid:
+                    authenticated = True
+                    device_id = dev_id
+        except Exception:
+            authenticated = False
+
+    if not authenticated:
+        logger.warning(f"WS unauthorized — terminating socket with code 4001 [HOST={client_host}]")
         await ws.send_text(WSMessage.error("Unauthorized", "auth_failed").to_json())
         await ws.close(code=4001)
         return
 
-    hub      = request.app.state.hub
-    pipeline = request.app.state.pipeline
+    hub      = ws.app.state.hub
+    pipeline = getattr(ws.app.state, "pipeline", None)
 
     try:
-        client_id = await hub.accept(ws, label=label or "")
+        client_id = await hub.accept(ws, label=label or device_id or "")
     except RuntimeError as exc:
         logger.warning(f"WS accept rejected: {exc}")
         return
 
     # Register command handler for this hub (idempotent)
-    hub.set_command_handler(_make_command_handler(pipeline))
+    if pipeline is not None:
+        hub.set_command_handler(_make_command_handler(pipeline))
 
     # Send a "welcome" snapshot so the client knows current state immediately
+    current_state = pipeline.state.value if pipeline and hasattr(pipeline, "state") else "idle"
+    wake_words = ws.app.state.voice_cfg.wake_words if hasattr(ws.app.state, "voice_cfg") else ["jarvis"]
     await hub.send_to(
         client_id,
         "welcome",
-        state      = pipeline.state.value,
-        client_id  = client_id,
-        wake_words = request.app.state.voice_cfg.wake_words,
+        state      = current_state,
+        connected_client_id = client_id,
+        device_id  = device_id,
+        wake_words = wake_words,
     )
 
     # Send initial system telemetry snapshot
@@ -219,9 +257,31 @@ async def websocket_endpoint(
     except Exception as exc:
         logger.debug(f"Initial stats send failed: {exc}")
 
+    # Start periodic revocation checker task for this client
+    async def _revocation_guard():
+        from jarvis.api.auth import get_auth_manager
+        auth_mgr = get_auth_manager()
+        while True:
+            await asyncio.sleep(15.0)
+            if device_id and device_id not in ("localhost", "master"):
+                dev = auth_mgr._devices.get(device_id)
+                if not dev or not dev.is_active:
+                    logger.warning(f"WS terminating revoked client: {client_id} [DEVICE_ID={device_id}]")
+                    try:
+                        await ws.send_text(WSMessage.error("Device revoked", "revoked").to_json())
+                        await ws.close(code=4001)
+                    except Exception:
+                        pass
+                    hub.disconnect(client_id)
+                    break
 
-    # Block here until the client disconnects
-    await hub.listen(client_id)
+    guard_task = asyncio.create_task(_revocation_guard())
+
+    try:
+        # Block here until the client disconnects
+        await hub.listen(client_id)
+    finally:
+        guard_task.cancel()
 
 
 def _make_command_handler(pipeline):
@@ -265,7 +325,7 @@ def _make_command_handler(pipeline):
 
             case "interrupt":
                 if pipeline.is_speaking:
-                    pipeline._interrupt.set()
+                    pipeline.interrupt()
 
             case _:
                 logger.debug(f"Unknown WS command from {client.id}: {msg.type}")

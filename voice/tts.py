@@ -204,7 +204,8 @@ class ElevenLabsTTS(TTSEngine):
     """
 
     MODEL  = "eleven_turbo_v2_5"
-    FORMAT = "mp3_44100_128"
+    FORMAT = "pcm_24000"     # Raw 16-bit PCM @ 24 kHz — no ffmpeg needed
+    SAMPLE_RATE = 24_000
 
     def __init__(self, api_key: str, voice_id: str) -> None:
         super().__init__()
@@ -226,11 +227,21 @@ class ElevenLabsTTS(TTSEngine):
         return await loop.run_in_executor(None, self._sync_synthesize, text)
 
     def _sync_synthesize(self, text: str) -> bytes:
+        import io, wave as _wave
         generator = self._client.text_to_speech.convert(
             voice_id=self._voice_id, text=text,
             model_id=self.MODEL, output_format=self.FORMAT,
         )
-        return b"".join(generator)
+        raw_pcm = b"".join(generator)
+        # Wrap raw 16-bit PCM in a WAV container so decode_audio() handles it
+        # natively (no ffmpeg / pydub needed).
+        buf = io.BytesIO()
+        with _wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)                # 16-bit
+            wf.setframerate(self.SAMPLE_RATE)  # 24 000 Hz
+            wf.writeframes(raw_pcm)
+        return buf.getvalue()
 
     async def synthesize_stream(self, text: str) -> AsyncIterator[bytes]:
         loop  = asyncio.get_running_loop()
@@ -238,10 +249,17 @@ class ElevenLabsTTS(TTSEngine):
 
         def _producer() -> None:
             try:
-                for chunk in self._client.text_to_speech.convert(
-                    voice_id=self._voice_id, text=text,
-                    model_id=self.MODEL, output_format=self.FORMAT, stream=True,
-                ):
+                if hasattr(self._client.text_to_speech, "stream"):
+                    gen = self._client.text_to_speech.stream(
+                        voice_id=self._voice_id, text=text,
+                        model_id=self.MODEL, output_format=self.FORMAT,
+                    )
+                else:
+                    gen = self._client.text_to_speech.convert(
+                        voice_id=self._voice_id, text=text,
+                        model_id=self.MODEL, output_format=self.FORMAT,
+                    )
+                for chunk in gen:
                     if chunk:
                         loop.call_soon_threadsafe(queue.put_nowait, chunk)
             finally:

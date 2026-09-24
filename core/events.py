@@ -158,14 +158,26 @@ class EventBus:
 
     def emit_sync(self, event: str, **payload: Any) -> None:
         """
-        Fire-and-forget from a synchronous context (e.g. audio callbacks).
-        Creates a task on the running event loop — does NOT block.
+        Fire-and-forget from any context — sync threads OR asyncio tasks.
+
+        • From an asyncio task  → creates a task on the running loop directly.
+        • From a background thread (e.g. sounddevice audio callback) →
+          uses call_soon_threadsafe to schedule on the main event loop.
         """
         try:
             loop = asyncio.get_running_loop()
+            # We ARE inside an asyncio coroutine/task — schedule directly.
             loop.create_task(self.emit(event, **payload))
+            # Cache the loop for later thread-safe calls.
+            self._main_loop = loop
         except RuntimeError:
-            logger.warning(f"emit_sync called outside event loop — event '{event}' dropped")
+            # Called from a non-async thread; try the cached main loop.
+            loop = getattr(self, "_main_loop", None)
+            if loop is not None and loop.is_running():
+                loop.call_soon_threadsafe(
+                    loop.create_task, self.emit(event, **payload)
+                )
+            # else: no loop available yet — silently drop (startup race).
 
     # ── Introspection ─────────────────────────────────────────────────────────
 

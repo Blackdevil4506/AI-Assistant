@@ -71,6 +71,28 @@ _FLASH_CAPS = CapabilitySet(
 
 _MODELS: List[AIModelInfo] = [
     AIModelInfo(
+        name                = "gemini-flash-latest",
+        provider_name       = "gemini",
+        context_window      = 1_000_000,
+        max_output_tokens   = 65_536,
+        capabilities        = _FLASH_CAPS,
+        cost_per_1k_input   = 0.000075,
+        cost_per_1k_output  = 0.0003,
+        currency            = "USD",
+        is_default          = True,
+    ),
+    AIModelInfo(
+        name                = "gemini-3.6-flash",
+        provider_name       = "gemini",
+        context_window      = 1_000_000,
+        max_output_tokens   = 65_536,
+        capabilities        = _FLASH_CAPS,
+        cost_per_1k_input   = 0.000075,
+        cost_per_1k_output  = 0.0003,
+        currency            = "USD",
+        is_default          = False,
+    ),
+    AIModelInfo(
         name                = "gemini-2.5-pro",
         provider_name       = "gemini",
         context_window      = 1_000_000,
@@ -90,7 +112,7 @@ _MODELS: List[AIModelInfo] = [
         cost_per_1k_input   = 0.000075,  # $0.075 / 1M
         cost_per_1k_output  = 0.0003,    # $0.30  / 1M
         currency            = "USD",
-        is_default          = True,
+        is_default          = False,
     ),
 ]
 
@@ -119,7 +141,7 @@ class GeminiProvider(AIProvider):
     def __init__(
         self,
         api_key:       Optional[str] = None,
-        default_model: str           = "gemini-2.5-flash",
+        default_model: str           = "gemini-flash-latest",
         timeout_s:     float         = 30.0,
     ) -> None:
         self._api_key      = api_key or os.getenv("GEMINI_API_KEY", "")
@@ -456,9 +478,15 @@ class GeminiProvider(AIProvider):
         tool_calls: List[AIToolCall] = []
 
         try:
+            if hasattr(raw, "text") and raw.text:
+                text = raw.text
+        except Exception:
+            pass
+
+        try:
             candidate = raw.candidates[0]
             for part in candidate.content.parts:
-                if hasattr(part, "text") and part.text:
+                if not text and hasattr(part, "text") and part.text:
                     text += part.text
                 if hasattr(part, "function_call") and part.function_call:
                     fc = part.function_call
@@ -470,10 +498,7 @@ class GeminiProvider(AIProvider):
                         arguments = args,
                     ))
         except (IndexError, AttributeError):
-            try:
-                text = raw.text or ""
-            except Exception:
-                text = ""
+            pass
 
         finish_reason = "stop"
         try:
@@ -513,9 +538,13 @@ class GeminiProvider(AIProvider):
         if any(indicator in msg for indicator in _RATE_LIMIT_INDICATORS):
             retry_after: Optional[float] = None
             import re
-            m = re.search(r"retry.*?(\d+)\s*s", msg)
+            m = re.search(r"retry.*?(\d+)(?:\.\d+)?\s*s", msg)
             if m:
-                retry_after = float(m.group(1))
+                try:
+                    val = float(m.group(1))
+                    retry_after = min(max(val, 1.0), 300.0)
+                except Exception:
+                    retry_after = 60.0
             return AIRateLimitError(self.name, str(exc), retry_after_s=retry_after)
         if "timeout" in msg:
             return AITimeoutError(self.name, str(exc))

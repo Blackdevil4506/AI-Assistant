@@ -13,10 +13,20 @@ POST /api/restart       — graceful pipeline restart (without server restart)
 from __future__ import annotations
 
 import logging
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, Request
 
-from jarvis.api.auth import AuthRequired
+from jarvis.api.auth import (
+    AuthRequired,
+    PairRequest,
+    PairResponse,
+    RefreshRequest,
+    RefreshResponse,
+    RevokeRequest,
+    SafeDeviceMetadata,
+    get_auth_manager,
+)
 from jarvis.api.schemas import (
     AudioDevice,
     BatteryMetrics,
@@ -43,8 +53,73 @@ router = APIRouter(prefix="/api", tags=["system"])
 
 @router.get("/health", response_model=OKResponse, include_in_schema=False)
 async def health():
-    """Lightweight liveness probe — no auth required."""
+    """Lightweight liveness probe — publicly accessible."""
     return OKResponse(message="JARVIS online")
+
+
+# ── /api/auth Endpoints ───────────────────────────────────────────────────────
+
+@router.post("/auth/pair-code", response_model=Dict[str, Any])
+async def generate_pairing_code(request: Request, _auth: AuthRequired):
+    """
+    Generate a 6-digit bootstrap pairing code.
+    Protected endpoint: can only be called from authenticated local host or manager.
+    """
+    auth_mgr = get_auth_manager()
+    code = auth_mgr.generate_pairing_code()
+    # Code is returned to local caller to display on desktop HUD / terminal
+    return {"ok": True, "pairing_code": code, "expires_in": 120}
+
+
+@router.post("/auth/pair", response_model=PairResponse)
+async def pair_device(body: PairRequest):
+    """
+    Public registration endpoint.
+    Client submits 6-digit PIN + device details to bootstrap authentication.
+    """
+    auth_mgr = get_auth_manager()
+    access_token, refresh_token, expires_in = auth_mgr.pair_device(
+        device_id=body.device_id,
+        device_name=body.device_name,
+        code=body.pairing_code,
+    )
+    return PairResponse(
+        device_id=body.device_id,
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=expires_in,
+    )
+
+
+@router.post("/auth/refresh", response_model=RefreshResponse)
+async def refresh_token(body: RefreshRequest):
+    """Exchange valid refresh token for a new short-lived access token."""
+    auth_mgr = get_auth_manager()
+    access_token, expires_in = auth_mgr.refresh_access_token(
+        device_id=body.device_id,
+        refresh_token=body.refresh_token,
+    )
+    return RefreshResponse(
+        access_token=access_token,
+        expires_in=expires_in,
+    )
+
+
+@router.get("/auth/devices", response_model=List[SafeDeviceMetadata])
+async def list_devices_endpoint(_auth: AuthRequired):
+    """Enumerate registered devices and their status. Never exposes secrets."""
+    auth_mgr = get_auth_manager()
+    return auth_mgr.list_devices()
+
+
+@router.post("/auth/revoke", response_model=OKResponse)
+async def revoke_device_endpoint(body: RevokeRequest, _auth: AuthRequired):
+    """Immediately invalidate a device's authorization."""
+    auth_mgr = get_auth_manager()
+    ok = auth_mgr.revoke_device(body.device_id)
+    if not ok:
+        return OKResponse(ok=False, message="Device not found")
+    return OKResponse(ok=True, message=f"Device {body.device_id} revoked")
 
 
 # ── /api/status ───────────────────────────────────────────────────────────────

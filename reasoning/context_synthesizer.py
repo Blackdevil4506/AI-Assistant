@@ -477,7 +477,7 @@ class ReferenceResolver:
                         privacy_level    = getattr(situational_snapshot, "privacy_level", PrivacyClassification.INTERNAL),
                     )
             elif recent_turns:
-                # Check last user/assistant turn for file paths or entities
+                # Check recent turns for file paths, entities, or conversational topics
                 for turn in reversed(recent_turns):
                     cont = turn.get("content", "")
                     # Simple path extraction
@@ -492,6 +492,26 @@ class ReferenceResolver:
                             privacy_level    = PrivacyClassification.INTERNAL,
                         )
                         break
+
+                if not target_entity and len(recent_turns) > 0 and not is_consequential_query:
+                    # In a multi-turn conversation, general informational pronouns like 'it', 'that', 'this'
+                    # refer to the conversational context/subject discussed in recent turns.
+                    # Resolve to conversational context so the reasoning engine can synthesize dynamically.
+                    last_content = ""
+                    for turn in reversed(recent_turns):
+                        c = turn.get("content", "").strip()
+                        if c:
+                            last_content = c
+                            break
+                    if last_content:
+                        target_entity = ResolvedEntity(
+                            entity_id        = "recent_conversation_topic",
+                            entity_type      = "conversation_topic",
+                            value            = last_content[:150],
+                            source           = "recent_turn",
+                            confidence       = 0.85,
+                            privacy_level    = PrivacyClassification.INTERNAL,
+                        )
 
             if target_entity:
                 resolved[ref_term] = target_entity

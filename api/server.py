@@ -26,7 +26,7 @@ import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
-from typing import Callable
+from typing import Any, Callable, Optional
 
 import uvicorn
 from fastapi import FastAPI, Request, Response
@@ -70,47 +70,59 @@ async def lifespan(app: FastAPI):
     hub._max         = api_cfg.ws_max_clients
     hub.attach_to_bus(bus)
 
-    # Build agent core (real LLM + tools — replaces the stub)
-    from jarvis.agent.core import AgentCore
-    from jarvis.core.agent_config import get_agent_config
+    # Reuse injected agent or build a new agent core
+    if hasattr(app.state, "agent") and app.state.agent is not None:
+        agent = app.state.agent
+        logger.info("[server lifespan] Reusing injected AgentCore singleton.")
+    else:
+        # Build agent core (real LLM + tools)
+        from jarvis.agent.core import AgentCore
+        from jarvis.core.agent_config import get_agent_config
 
-    agent_cfg = get_agent_config()
+        agent_cfg = get_agent_config()
 
-    # Try initializing memory if not already provided
-    memory = None
-    try:
-        from jarvis.memory.manager import MemoryManager, _default_store_dir
-        from jarvis.memory.embeddings.gemini import GeminiEmbeddingProvider
-        from jarvis.memory.adapters.chroma import ChromaLongTermAdapter
-        embed_provider = GeminiEmbeddingProvider()
-        store_dir = _default_store_dir() / "chroma"
-        long_term = ChromaLongTermAdapter(store_dir=store_dir, embedding_provider=embed_provider)
-        memory = MemoryManager(long_term=long_term)
-    except Exception as exc:
-        logger.debug(f"MemoryManager optional init in server lifespan: {exc}")
+        # Try initializing memory if not already provided
+        memory = None
+        try:
+            from jarvis.memory.manager import MemoryManager, _default_store_dir
+            from jarvis.memory.embeddings.gemini import GeminiEmbeddingProvider
+            from jarvis.memory.adapters.chroma import ChromaLongTermAdapter
+            embed_provider = GeminiEmbeddingProvider()
+            store_dir = _default_store_dir() / "chroma"
+            long_term = ChromaLongTermAdapter(store_dir=store_dir, embedding_provider=embed_provider)
+            memory = MemoryManager(long_term=long_term)
+        except Exception as exc:
+            logger.debug(f"MemoryManager optional init in server lifespan: {exc}")
 
-    agent = AgentCore(agent_cfg, bus, memory=memory)
+        agent = AgentCore(agent_cfg, bus, memory=memory)
+        app.state.agent = agent
 
-    # Store agent on app.state so routes can reach memory and relay confirmations
-    app.state.agent = agent
-
-    # Build pipeline and wire in agent
-    pipeline = VoicePipeline(voice_cfg, bus)
-    pipeline.set_response_handler(agent.handle)
+    # Reuse injected pipeline or build new one
+    owns_pipeline = False
+    if hasattr(app.state, "pipeline") and app.state.pipeline is not None:
+        pipeline = app.state.pipeline
+        logger.info("[server lifespan] Reusing injected VoicePipeline singleton.")
+    else:
+        pipeline = VoicePipeline(voice_cfg, bus)
+        pipeline.set_response_handler(agent.handle)
+        app.state.pipeline = pipeline
+        owns_pipeline = True
 
     # Store shared state
-    app.state.pipeline      = pipeline
-    app.state.pipeline_task = None
     app.state.hub           = hub
     app.state.voice_cfg     = voice_cfg
     app.state.api_cfg       = api_cfg
     app.state.start_time    = time.time()
+    app.state.owns_pipeline = owns_pipeline
 
-    # Start pipeline in background
-    app.state.pipeline_task = asyncio.create_task(
-        pipeline.start(),
-        name="voice_pipeline",
-    )
+    # Start pipeline in background only if lifespan owns it and it is not already running
+    if owns_pipeline and not getattr(pipeline, "_running", False):
+        app.state.pipeline_task = asyncio.create_task(
+            pipeline.start(),
+            name="voice_pipeline",
+        )
+    else:
+        app.state.pipeline_task = None
 
     # Background periodic system hardware stats broadcaster for Desktop HUD
     async def _metrics_broadcaster():
@@ -163,7 +175,8 @@ async def lifespan(app: FastAPI):
             await app.state.pipeline_task
         except asyncio.CancelledError:
             pass
-    await pipeline.stop()
+    if getattr(app.state, "owns_pipeline", False):
+        await pipeline.stop()
     logger.info("JARVIS server stopped cleanly")
 
 
@@ -182,9 +195,10 @@ async def _stub_agent(text: str) -> str:
     return f"Understood. You said: {text}. The agent core is not yet connected, sir."
 
 
-# ── App factory ───────────────────────────────────────────────────────────────
-
-def create_app() -> FastAPI:
+def create_app(
+    pipeline: Optional[Any] = None,
+    agent: Optional[Any] = None,
+) -> FastAPI:
     api_cfg = get_api_config()
 
     app = FastAPI(
@@ -196,13 +210,45 @@ def create_app() -> FastAPI:
         lifespan    = lifespan,
     )
 
+    from jarvis.core.config import get_config
+    from jarvis.api.ws_hub import hub as default_hub
+    voice_cfg = get_config()
+
+    app.state.api_cfg   = api_cfg
+    app.state.voice_cfg = voice_cfg
+    app.state.hub       = default_hub
+
+    if pipeline is not None:
+        app.state.pipeline = pipeline
+        app.state.owns_pipeline = False
+    else:
+        app.state.owns_pipeline = True
+    if agent is not None:
+        app.state.agent = agent
+
+    # ── Security & Bind Validation ────────────────────────────────────────────
+    from jarvis.api.auth import is_loopback_client
+    if not is_loopback_client(api_cfg.host) and not api_cfg.remote_access_enabled:
+        raise RuntimeError(
+            f"FATAL: Attempted to bind to non-loopback address '{api_cfg.host}' "
+            f"while JARVIS_REMOTE_ACCESS_ENABLED is false. "
+            f"Set JARVIS_REMOTE_ACCESS_ENABLED=true in .env to allow LAN access."
+        )
+
     # ── CORS ──────────────────────────────────────────────────────────────────
+    # Note: CORS is an additional browser origin restriction, NOT LAN security authentication.
+    # In production or remote mode, wildcards are strictly prohibited.
+    allowed_origins = list(api_cfg.cors_origins)
+    if "*" in allowed_origins and api_cfg.remote_access_enabled:
+        logger.warning("CORS wildcard '*' removed in remote mode for security.")
+        allowed_origins = [o for o in allowed_origins if o != "*"]
+
     app.add_middleware(
         CORSMiddleware,
-        allow_origins     = api_cfg.cors_origins,
+        allow_origins     = allowed_origins,
         allow_credentials = True,
-        allow_methods     = ["*"],
-        allow_headers     = ["*"],
+        allow_methods     = ["GET", "POST", "PATCH", "OPTIONS"],
+        allow_headers     = ["Authorization", "Content-Type", "X-Device-ID"],
     )
 
     # ── Request timing + logging ──────────────────────────────────────────────

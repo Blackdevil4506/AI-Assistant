@@ -73,7 +73,7 @@ class PipelineContext:
     def transition(self, new_state: PipelineState) -> None:
         elapsed = time.monotonic() - self.entered_at
         logger.info(
-            f"[pipeline] {self.state.value:>12}  →  {new_state.value:<12}  "
+            f"[pipeline] {self.state.value:>12}  ->  {new_state.value:<12}  "
             f"({elapsed:.2f}s)"
         )
         self.state      = new_state
@@ -181,7 +181,21 @@ class VoicePipeline:
         # Phase 10.2.19 Streaming Synthesis Pool & Session Tracking
         self._active_synth_pool = None
         self._active_cognitive_stream = None
+        self._active_feeder_task: Optional[asyncio.Task] = None
+        self._active_collect_task: Optional[asyncio.Task] = None
         self._last_speech_barge_in_ts: float = 0.0
+        self._consecutive_speech_barge_in_frames: int = 0
+
+        # Phase 10.2.32: Monotonic generation counters for race-condition protection
+        # _turn_generation: incremented on every barge-in / new listening turn.
+        # Playback/streaming finally-blocks capture a snapshot at entry; if the
+        # snapshot no longer matches the current value the turn is stale and must
+        # not clobber the active LISTENING/TRANSCRIBING state.
+        self._turn_generation: int = 0
+        # _dwell_generation: incremented when a FOLLOW_UP dwell period starts or
+        # is cancelled.  The dwell worker captures a snapshot; only the matching
+        # generation may emit follow_up_end or transition to IDLE.
+        self._dwell_generation: int = 0
 
         # Main loop reference
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -212,7 +226,16 @@ class VoicePipeline:
         logger.info("VoicePipeline shutting down…")
         self._running = False
         self._cancel_dwell_timer()
+        # Phase 10.2.33: Save reference to active collection task before interrupt() clears it
+        collect_task = self._active_collect_task
         self.interrupt()
+        if collect_task is not None and not collect_task.done():
+            collect_task.cancel()
+            try:
+                await collect_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._active_collect_task = None
         self._ctx.transition(PipelineState.IDLE)
         await self._emit_state()
 
@@ -247,22 +270,86 @@ class VoicePipeline:
             except Exception:
                 pass
 
-        # Cancel active cognitive stream session
-        if self._active_cognitive_stream is not None:
+        # Cancel active streaming feeder task and schedule proper drain if running
+        feeder = self._active_feeder_task
+        self._active_feeder_task = None
+        if feeder is not None and not feeder.done():
             try:
-                if hasattr(self._active_cognitive_stream, "cancel"):
-                    # Fire-and-forget task to cancel async cognitive stream
+                feeder.cancel()
+                if self._loop and self._loop.is_running():
+                    async def _drain_feeder(t):
+                        try:
+                            await t
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                    self._loop.create_task(_drain_feeder(feeder))
+            except Exception:
+                pass
+
+        # Cancel active cognitive stream session
+        stream = self._active_cognitive_stream
+        self._active_cognitive_stream = None
+        if stream is not None:
+            try:
+                if hasattr(stream, "cancel"):
                     if self._loop and self._loop.is_running():
-                        self._loop.create_task(self._active_cognitive_stream.cancel("barge_in"))
+                        self._loop.create_task(stream.cancel("barge_in"))
+            except Exception:
+                pass
+
+        # Phase 10.2.33: Cancel active collection/transcription task
+        collect_task = self._active_collect_task
+        self._active_collect_task = None
+        if collect_task is not None and not collect_task.done():
+            try:
+                collect_task.cancel()
+                if self._loop and self._loop.is_running():
+                    async def _drain_collect(t):
+                        try:
+                            await t
+                        except (asyncio.CancelledError, Exception):
+                            pass
+                    self._loop.create_task(_drain_collect(collect_task))
             except Exception:
                 pass
 
         if self._tts:
             try:
                 self._tts._set_interrupt(True)
+                if hasattr(self._tts, "_is_speaking"):
+                    self._tts._is_speaking = False
             except Exception:
                 pass
+
+        # Phase 10.2.32: Increment turn generation so any in-flight playback
+        # finally-block that captures a stale generation knows it must not
+        # clobber the new LISTENING/TRANSCRIBING state.
+        self._turn_generation += 1
+
+        # Ensure pipeline state cannot remain permanently stuck in SPEAKING after
+        # interruption.  Only transition to IDLE here; barge-in callers
+        # (_check_speaking_barge_in, _on_wake_word_detected) will immediately
+        # transition to LISTENING right after this returns, so IDLE is a brief
+        # transient.  Do NOT transition if already in LISTENING/TRANSCRIBING
+        # (a previous fast barge-in may have already moved the state forward).
+        if self._ctx.state == PipelineState.SPEAKING:
+            self._ctx.transition(PipelineState.IDLE)
+            if self._loop and self._loop.is_running():
+                self._loop.create_task(self._emit_state())
+
         return latency_ms
+
+    @property
+    def _interrupt(self) -> Any:
+        """Compatibility property for legacy or external callers expecting an Event-like interrupt trigger."""
+        class _InterruptAdapter:
+            def __init__(self, pipeline: "VoicePipeline"):
+                self._p = pipeline
+            def set(self) -> None:
+                self._p.interrupt()
+            def is_set(self) -> bool:
+                return not self._p.is_speaking
+        return _InterruptAdapter(self)
 
     def set_follow_up_dwell(self, seconds: float) -> None:
         """Configure conversational follow-up dwell window (typically 4-6s)."""
@@ -415,7 +502,7 @@ class VoicePipeline:
             )
             self._last_wake_ts = now
             if self._loop:
-                self._loop.create_task(self._do_wake_sequence(barge_in=True))
+                self._active_collect_task = self._loop.create_task(self._do_wake_sequence(barge_in=True))
             return
 
         if self._ctx.is_busy:
@@ -444,7 +531,7 @@ class VoicePipeline:
 
         self._bus.emit_sync("pipeline.wake", keyword=result.keyword, score=result.score, invocation_class=inv_class)
         if self._loop:
-            self._loop.create_task(self._do_wake_sequence())
+            self._active_collect_task = self._loop.create_task(self._do_wake_sequence())
 
     # ── Main drain loop ───────────────────────────────────────────────────
 
@@ -473,7 +560,7 @@ class VoicePipeline:
                     self._cancel_dwell_timer()
                     self._ctx.transition(PipelineState.LISTENING)
                     await self._emit_state()
-                    asyncio.create_task(self._do_collect_and_transcribe())
+                    self._active_collect_task = asyncio.create_task(self._do_collect_and_transcribe())
                 elif self._wake:
                     # Wake word can also fire
                     self._wake.process_audio(pcm)
@@ -508,18 +595,22 @@ class VoicePipeline:
 
         # 2. VAD confidence & speech presence
         if not self._vad:
+            self._consecutive_speech_barge_in_frames = 0
             return
 
         is_speech = self._vad.is_speech(pcm, self._cfg.sample_rate)
         if not is_speech:
+            self._consecutive_speech_barge_in_frames = 0
             return
 
         # Debounce: avoid interruption within first 120ms of speech playback initiation
         if self._speech_started_ts > 0 and (t_now - self._speech_started_ts) < 0.12:
+            self._consecutive_speech_barge_in_frames = 0
             return
 
         # Cooldown between acoustic speech barge-in triggers to prevent self-interruption loops
         if (t_now - self._last_speech_barge_in_ts) < 0.80:
+            self._consecutive_speech_barge_in_frames = 0
             return
 
         # Calculate microphone input energy
@@ -535,17 +626,24 @@ class VoicePipeline:
         # If mic energy is dominated by or comparable to speaker output, suppress barge-in.
         if playback_active and playback_energy > 0.05:
             # Echo boundary: mic_rms must exceed playback_energy * 1.30 to prove external user voice
-            if mic_rms < (playback_energy * 1.30):
-                return
-            # Minimum absolute mic threshold to prevent room background noise from breaking in
-            if mic_rms < 0.35:
+            if mic_rms < (playback_energy * 1.30) or mic_rms < 0.35:
+                self._consecutive_speech_barge_in_frames = 0
                 return
         elif playback_active and playback_energy <= 0.05:
             # TTS is in soft passage or paused frame; user voice needs to exceed noise floor
-            if mic_rms < 0.25:
+            # Require mic_rms >= 0.35 to avoid room noise tripping barge-in
+            if mic_rms < 0.35:
+                self._consecutive_speech_barge_in_frames = 0
                 return
 
+        # Increment consecutive speech frame counter (~32ms per chunk)
+        self._consecutive_speech_barge_in_frames += 1
+        # Require minimum 3 consecutive speech frames (~100ms) before triggering barge-in
+        if self._consecutive_speech_barge_in_frames < 3:
+            return
+
         # Case B: Verified User Acoustic Break-in
+        self._consecutive_speech_barge_in_frames = 0
         t_detect = t_now
         logger.info(
             f"[VoicePipeline] Acoustic speech barge-in triggered "
@@ -562,11 +660,12 @@ class VoicePipeline:
         )
         self._ctx.transition(PipelineState.LISTENING)
         await self._emit_state()
-        asyncio.create_task(self._do_collect_and_transcribe())
+        self._active_collect_task = asyncio.create_task(self._do_collect_and_transcribe())
 
     # ── Wake → Listening ──────────────────────────────────────────────────
 
     async def _do_wake_sequence(self, barge_in: bool = False) -> None:
+        wake_gen = self._turn_generation
         self._cancel_dwell_timer()
         self._ctx.transition(PipelineState.LISTENING)
         await self._emit_state()
@@ -574,19 +673,46 @@ class VoicePipeline:
         if self._cfg.sounds_enabled and not barge_in:
             await self._play_sound_file(self._cfg.wake_sound)
 
+        # Phase 10.2.34: Abort if turn generation was invalidated or superseded
+        # while waiting for the wake sound chime to finish playing.
+        if self._turn_generation != wake_gen:
+            logger.debug(
+                f"[VoicePipeline] Wake sequence pre-empted/superseded during sound chime "
+                f"(expected turn={wake_gen}, current turn={self._turn_generation}). Aborting collection."
+            )
+            return
+
         await self._do_collect_and_transcribe()
 
     async def _do_collect_and_transcribe(self) -> None:
-        utterance_pcm = await self._collect_utterance()
+        # Phase 10.2.33: Register active collection task and snapshot turn generation
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            self._active_collect_task = current_task
+        turn_gen = self._turn_generation
 
-        if utterance_pcm is None:
-            self._ctx.transition(
-                PipelineState.SLEEPING if self._is_sleeping else PipelineState.IDLE
-            )
-            await self._emit_state()
-            return
+        try:
+            utterance_pcm = await self._collect_utterance()
 
-        await self._do_transcription(utterance_pcm)
+            # Verify generation before transitioning or processing
+            if self._turn_generation != turn_gen:
+                logger.debug(
+                    f"[VoicePipeline] Collection completed for stale turn "
+                    f"(expected={turn_gen}, current={self._turn_generation}) — ignored."
+                )
+                return
+
+            if utterance_pcm is None:
+                self._ctx.transition(
+                    PipelineState.SLEEPING if self._is_sleeping else PipelineState.IDLE
+                )
+                await self._emit_state()
+                return
+
+            await self._do_transcription(utterance_pcm, expected_turn_gen=turn_gen)
+        finally:
+            if self._active_collect_task is current_task:
+                self._active_collect_task = None
 
     # ── Utterance collection ──────────────────────────────────────────────
 
@@ -599,17 +725,21 @@ class VoicePipeline:
         silence_started: Optional[float] = None
         recording_start = time.monotonic()
         heard_speech    = False
+        initial_timeout_s = float(getattr(self._cfg, "initial_speech_timeout_s", 6.0))
 
         while self._running:
             elapsed = time.monotonic() - recording_start
             if elapsed > self._cfg.max_record_s:
                 break
-            if not heard_speech and elapsed > 5.0:
+            if not heard_speech and elapsed > initial_timeout_s:
                 return None
 
             try:
                 chunk = await asyncio.wait_for(self._chunk_q.get(), timeout=0.3)
             except asyncio.TimeoutError:
+                continue
+
+            if chunk is None or len(chunk) == 0:
                 continue
 
             frames.append(chunk)
@@ -638,7 +768,15 @@ class VoicePipeline:
 
     # ── Transcription ─────────────────────────────────────────────────────
 
-    async def _do_transcription(self, audio: bytes) -> None:
+    async def _do_transcription(self, audio: bytes, *, expected_turn_gen: Optional[int] = None) -> None:
+        # Phase 10.2.33: Verify turn generation before advancing state to TRANSCRIBING
+        if expected_turn_gen is not None and expected_turn_gen != self._turn_generation:
+            logger.debug(
+                f"[VoicePipeline] Transcription aborted: stale turn gen "
+                f"(expected={expected_turn_gen}, current={self._turn_generation})."
+            )
+            return
+
         if is_workstation_locked():
             logger.debug("[VoicePipeline] Transcription aborted: Workstation locked.")
             self._ctx.transition(PipelineState.IDLE)
@@ -662,6 +800,14 @@ class VoicePipeline:
         except Exception as exc:
             logger.error(f"STT error: {exc}", exc_info=True)
             await self._recover(str(exc))
+            return
+
+        # Phase 10.2.33: Verify turn generation after async STT execution before touching state
+        if expected_turn_gen is not None and expected_turn_gen != self._turn_generation:
+            logger.debug(
+                f"[VoicePipeline] STT result discarded: stale turn gen "
+                f"(expected={expected_turn_gen}, current={self._turn_generation})."
+            )
             return
 
         if result.is_empty:
@@ -742,6 +888,14 @@ class VoicePipeline:
                 self.mute()
             return
 
+        # Phase 10.2.33: Verify turn generation before mutating transcript, emitting event, or triggering thinking
+        if expected_turn_gen is not None and expected_turn_gen != self._turn_generation:
+            logger.debug(
+                f"[VoicePipeline] Transcript and thinking suppressed: stale turn gen "
+                f"(expected={expected_turn_gen}, current={self._turn_generation})."
+            )
+            return
+
         self._ctx.transcript = text
         transcript_ts = getattr(result, "timestamp", None) or time.monotonic()
         logger.info(f"Transcript: '{text}'  [{result.engine}, {result.duration:.2f}s]")
@@ -787,6 +941,10 @@ class VoicePipeline:
         from jarvis.voice.synthesis_pool import SynthesisWorkerPool
         from jarvis.agent.cognitive_stream import StreamEventType
 
+        # Phase 10.2.32: Snapshot turn generation so the post-playback block can
+        # detect if a barge-in has superseded this streaming session.
+        _stream_turn_gen = self._turn_generation
+
         session = await agent.handle_stream(transcript, transcript_ts=transcript_ts)
         self._active_cognitive_stream = session
 
@@ -829,6 +987,7 @@ class VoicePipeline:
                 await pool.finish_input()
 
         feeder_task = asyncio.create_task(_feed_sentences_to_pool(), name=f"TTS-Feeder-{session.session_id}")
+        self._active_feeder_task = feeder_task
 
         def _on_first_audio_frame(pcm_ts: float):
             # Transition to SPEAKING state when audio actually reaches the output device
@@ -858,6 +1017,7 @@ class VoicePipeline:
                 self._tts._is_speaking = False
             self._active_synth_pool = None
             self._active_cognitive_stream = None
+            self._active_feeder_task = None
             pool.cancel()
             feeder_task.cancel()
             try:
@@ -867,7 +1027,10 @@ class VoicePipeline:
             await pool.stop()
 
         if completed_normally:
-            self._enter_follow_up_or_idle()
+            self._enter_follow_up_or_idle(expected_turn_gen=_stream_turn_gen)
+        else:
+            if self._ctx.state in (PipelineState.SPEAKING, PipelineState.THINKING):
+                self._enter_follow_up_or_idle(expected_turn_gen=_stream_turn_gen)
 
     # ── TTS playback & Adaptive Vocal Delivery ────────────────────────────
 
@@ -894,7 +1057,13 @@ class VoicePipeline:
         await self._emit_state()
         await self._bus.emit("pipeline.tts_start", text=text)
 
-        self._tts._is_speaking = True
+        # Phase 10.2.32: Snapshot turn generation at entry so the finally-block
+        # can detect if a barge-in has superseded this playback task.
+        _speak_turn_gen = self._turn_generation
+        if self._tts is None:
+            await self._init_engines()
+        if self._tts is not None:
+            self._tts._is_speaking = True
         t0 = time.monotonic()
         completed_normally = False
 
@@ -917,27 +1086,33 @@ class VoicePipeline:
             except Exception:
                 pass
 
-            audio_bytes = await self._tts.synthesize(
-                text, rate=synth_rate, pitch=synth_pitch, volume=synth_volume
-            )
-            self._speech_started_ts = time.monotonic()
-            completed_normally = await self._playback.play_audio_bytes(audio_bytes)
+            if self._tts is not None:
+                audio_bytes = await self._tts.synthesize(
+                    text, rate=synth_rate, pitch=synth_pitch, volume=synth_volume
+                )
+                self._speech_started_ts = time.monotonic()
+                completed_normally = await self._playback.play_audio_bytes(audio_bytes)
 
         except Exception as exc:
             logger.error(f"TTS error: {exc}", exc_info=True)
+            await self._recover(str(exc))
+            return
         finally:
-            self._tts._is_speaking = False
+            if self._tts is not None:
+                self._tts._is_speaking = False
             self._recent_playback_energy = 0.0
             self._speech_started_ts = 0.0
 
         await self._bus.emit("pipeline.tts_end", duration_s=time.monotonic() - t0, interrupted=not completed_normally)
 
-        # Transition logic
+        # Phase 10.2.32: Transition logic guarded by turn generation.
+        # The generation was captured at entry to _do_speak (see caller site).
         if completed_normally:
-            self._enter_follow_up_or_idle()
+            self._enter_follow_up_or_idle(expected_turn_gen=_speak_turn_gen)
         else:
-            # Interrupted / barged-in: handled directly by interrupt() or barge_in caller
-            pass
+            # Interrupted / barged-in: if state wasn't updated by caller, safely revert to follow up or idle
+            if self._ctx.state == PipelineState.SPEAKING:
+                self._enter_follow_up_or_idle(expected_turn_gen=_speak_turn_gen)
 
     def _resolve_vocal_modulation(self) -> dict:
         """Helper to resolve active vocal pitch/rate/volume modulation based on context."""
@@ -957,8 +1132,23 @@ class VoicePipeline:
             pass
         return mod
 
-    def _enter_follow_up_or_idle(self) -> None:
-        """Transitions into FOLLOW_UP dwell window or IDLE."""
+    def _enter_follow_up_or_idle(self, *, expected_turn_gen: Optional[int] = None) -> None:
+        """Transitions into FOLLOW_UP dwell window or IDLE.
+
+        Phase 10.2.32: When called from a playback finally-block, the caller
+        passes the *turn generation captured at the start of that playback*.
+        If that snapshot no longer matches ``self._turn_generation`` a barge-in
+        has superseded the playback task and we must NOT clobber the active
+        LISTENING / TRANSCRIBING state.
+        """
+        # Stale turn: a newer barge-in has already taken over — do nothing.
+        if expected_turn_gen is not None and expected_turn_gen != self._turn_generation:
+            logger.debug(
+                f"[VoicePipeline] _enter_follow_up_or_idle: stale turn gen "
+                f"(expected={expected_turn_gen}, current={self._turn_generation}) — skipped."
+            )
+            return
+
         if self._is_sleeping:
             self._ctx.transition(PipelineState.SLEEPING)
             if self._loop:
@@ -984,11 +1174,23 @@ class VoicePipeline:
 
     def _start_dwell_timer(self) -> None:
         self._cancel_dwell_timer()
+        # Phase 10.2.32: Increment generation so any previously-scheduled worker
+        # that hasn't fired yet knows it is now stale.
+        self._dwell_generation += 1
+        my_gen = self._dwell_generation
 
-        async def _dwell_worker():
+        async def _dwell_worker(gen: int):
             try:
                 await self._bus.emit("pipeline.follow_up_start", dwell_s=self._dwell_s)
                 await asyncio.sleep(self._dwell_s)
+                # Guard 1: another dwell period has started (or been cancelled)
+                if self._dwell_generation != gen:
+                    logger.debug(
+                        f"[VoicePipeline] Dwell worker gen={gen} stale "
+                        f"(current={self._dwell_generation}) — aborting."
+                    )
+                    return
+                # Guard 2: state must still be FOLLOW_UP
                 if self._ctx.state == PipelineState.FOLLOW_UP:
                     logger.info("[VoicePipeline] Conversational follow-up dwell expired -> IDLE")
                     self._ctx.transition(PipelineState.IDLE)
@@ -997,9 +1199,12 @@ class VoicePipeline:
             except asyncio.CancelledError:
                 pass
 
-        self._dwell_task = asyncio.create_task(_dwell_worker(), name="dwell_timer")
+        self._dwell_task = asyncio.create_task(_dwell_worker(my_gen), name=f"dwell_timer_g{my_gen}")
 
     def _cancel_dwell_timer(self) -> None:
+        # Phase 10.2.32: Increment generation first so any running worker
+        # immediately sees it is stale, even before the asyncio cancel propagates.
+        self._dwell_generation += 1
         if self._dwell_task and not self._dwell_task.done():
             self._dwell_task.cancel()
             self._dwell_task = None
@@ -1090,9 +1295,14 @@ class VoicePipeline:
         self._ctx.last_error = error
         self._ctx.transition(PipelineState.ERROR)
         await self._emit_state()
+        if error and self._bus:
+            try:
+                await self._bus.emit("system.alert", message=f"Voice pipeline error: {error}", level="warning")
+            except Exception:
+                pass
         if self._cfg.sounds_enabled:
             await self._play_sound_file(self._cfg.error_sound)
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.5)
         self._ctx.transition(PipelineState.IDLE)
         await self._emit_state()
 
