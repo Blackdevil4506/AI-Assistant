@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 import pytest
 
 _SECRET_SUBSTRINGS = (
@@ -24,6 +25,9 @@ _SECRET_SUBSTRINGS = (
 def _isolate_test_env():
     """Disable .env loading and strip provider keys unless JARVIS_LIVE_TESTS=1."""
     if os.environ.get("JARVIS_LIVE_TESTS") == "1":
+        from dotenv import load_dotenv
+
+        load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env", override=False)
         yield
         return
 
