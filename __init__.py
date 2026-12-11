@@ -18,12 +18,3 @@ if str(_ROOT.parent) not in sys.path:
 # Ensure sys.modules has 'jarvis' pointing to this package
 if "jarvis" not in sys.modules:
     sys.modules["jarvis"] = sys.modules[__name__]
-
-# Load local .env if present
-try:
-    from dotenv import load_dotenv  # type: ignore
-    _env_file = _ROOT / ".env"
-    if _env_file.exists():
-        load_dotenv(dotenv_path=_env_file, override=False)
-except Exception:
-    pass

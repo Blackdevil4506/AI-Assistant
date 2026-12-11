@@ -25,6 +25,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+
+from pathlib import Path
+from dotenv import load_dotenv
+load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env", override=False)
 from contextlib import asynccontextmanager
 from typing import Any, Callable, Optional
 

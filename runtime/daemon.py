@@ -22,6 +22,9 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from dotenv import load_dotenv
+load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env", override=False)
+
 from jarvis.runtime.launcher import JARVISLauncher
 from jarvis.runtime.lifecycle import ServiceModule
 
