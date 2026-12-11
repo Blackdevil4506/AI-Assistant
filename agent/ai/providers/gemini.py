@@ -4,10 +4,10 @@ jarvis/agent/ai/providers/gemini.py
 GeminiProvider — Google Gemini adapter for the JARVIS AI Provider Layer.
 
 Supported models:
-  gemini-2.5-pro    — highest quality, 1 M token context, reasoning, vision
-  gemini-2.5-flash  — fastest, lowest cost, 1 M token context, vision
+  gemini-3.5-flash-lite — fastest, lowest cost, 1 M token context, vision
+  gemini-2.5-pro        — highest quality, 1 M token context, reasoning, vision
 
-SDK:  google-generativeai  (pip install google-generativeai)
+SDK:  google-genai  (pip install google-genai)
 Key:  GEMINI_API_KEY  environment variable
 """
 from __future__ import annotations
@@ -71,7 +71,7 @@ _FLASH_CAPS = CapabilitySet(
 
 _MODELS: List[AIModelInfo] = [
     AIModelInfo(
-        name                = "gemini-flash-latest",
+        name                = "gemini-3.5-flash-lite",
         provider_name       = "gemini",
         context_window      = 1_000_000,
         max_output_tokens   = 65_536,
@@ -141,13 +141,22 @@ class GeminiProvider(AIProvider):
     def __init__(
         self,
         api_key:       Optional[str] = None,
-        default_model: str           = "gemini-flash-latest",
+        default_model: Optional[str] = None,
         timeout_s:     float         = 30.0,
     ) -> None:
-        self._api_key      = api_key or os.getenv("GEMINI_API_KEY", "")
+        self._api_key = api_key
+        if default_model is None:
+            from jarvis.core.agent_config import get_agent_config
+            default_model = get_agent_config().gemini_model
         self._default_model = default_model
         self._timeout_s    = timeout_s
         self._client: Any  = None   # lazy-init
+
+    def _resolve_api_key(self) -> str:
+        if self._api_key is not None:
+            return self._api_key
+        from jarvis.core.agent_config import get_agent_config
+        return (get_agent_config().gemini_api_key or "").strip()
 
     # ── Lazy client ────────────────────────────────────────────────────────────
 
@@ -155,30 +164,25 @@ class GeminiProvider(AIProvider):
         if self._client is not None:
             return self._client
         try:
-            import google.generativeai as genai  # type: ignore
+            from google import genai  # type: ignore
         except ImportError as exc:
             raise AIUnavailableError(
                 self.name,
-                "google-generativeai not installed. Run: pip install google-generativeai",
+                "google-genai not installed. Run: pip install google-genai",
             ) from exc
-        if not self._api_key:
+        key = self._resolve_api_key()
+        if not key:
             raise AIUnavailableError(self.name, "GEMINI_API_KEY is not set.")
-        genai.configure(api_key=self._api_key)
-        self._client = genai
+        self._client = genai.Client(api_key=key)
         return self._client
-
-    def _get_model(self, model_name: Optional[str] = None) -> Any:
-        genai = self._get_client()
-        name  = model_name or self._default_model
-        return genai.GenerativeModel(name)
 
     # ── AIProvider interface ───────────────────────────────────────────────────
 
     async def available(self) -> bool:
-        if not self._api_key:
+        if not self._resolve_api_key():
             return False
         try:
-            import google.generativeai  # type: ignore  # noqa: F401
+            import google.genai  # type: ignore  # noqa: F401
             return True
         except ImportError:
             return False
@@ -192,7 +196,7 @@ class GeminiProvider(AIProvider):
 
     def estimate_cost(self, request: AIRequest) -> AICostEstimate:
         model_name = request.model or self._default_model
-        info       = _MODEL_MAP.get(model_name, _MODEL_MAP["gemini-2.5-flash"])
+        info       = _MODEL_MAP.get(model_name, _MODEL_MAP["gemini-3.5-flash-lite"])
         tokens_in  = request.estimated_input_tokens()
         tokens_out = request.max_tokens
 
@@ -217,7 +221,11 @@ class GeminiProvider(AIProvider):
             raw = await asyncio.wait_for(
                 loop.run_in_executor(
                     None,
-                    lambda: self._get_model(model_name).generate_content(contents, **config),
+                    lambda: self._get_client().models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=config,
+                    ),
                 ),
                 timeout=self._timeout_s,
             )
@@ -233,14 +241,17 @@ class GeminiProvider(AIProvider):
     async def stream(self, request: AIRequest) -> AsyncIterator[AIStreamChunk]:
         model_name = self._select_model(request)
         contents, config = self._build_request(request, model_name)
-        config["stream"] = True
 
         loop  = asyncio.get_running_loop()
         queue: asyncio.Queue[Optional[AIStreamChunk]] = asyncio.Queue()
 
         def _run_sync_stream() -> None:
             try:
-                for chunk in self._get_model(model_name).generate_content(contents, **config):
+                for chunk in self._get_client().models.generate_content_stream(
+                    model=model_name,
+                    contents=contents,
+                    config=config,
+                ):
                     text = ""
                     try:
                         text = chunk.text or ""
@@ -302,8 +313,10 @@ class GeminiProvider(AIProvider):
             await asyncio.wait_for(
                 loop.run_in_executor(
                     None,
-                    lambda: self._get_model("gemini-2.5-flash").generate_content(
-                        "ping", generation_config={"max_output_tokens": 1}
+                    lambda: self._get_client().models.generate_content(
+                        model=self._default_model,
+                        contents="ping",
+                        config={"max_output_tokens": 1},
                     ),
                 ),
                 timeout=5.0,
@@ -348,27 +361,29 @@ class GeminiProvider(AIProvider):
         Convert an AIRequest into the arguments Gemini's generate_content() expects.
         Returns (contents, generation_config_kwargs).
         """
-        contents = self._messages_to_contents(request.messages)
+        system_parts = [m.content for m in request.messages if m.role == "system" and isinstance(m.content, str)]
+        non_system = [m for m in request.messages if m.role != "system"]
+        contents = self._messages_to_contents(non_system)
 
-        gen_config: Dict[str, Any] = {
-            "generation_config": {},
-        }
+        cfg_kwargs: Dict[str, Any] = {}
+        if system_parts:
+            cfg_kwargs["system_instruction"] = "\n\n".join(system_parts)
         if request.max_tokens:
-            gen_config["generation_config"]["max_output_tokens"] = request.max_tokens
+            cfg_kwargs["max_output_tokens"] = request.max_tokens
         if request.temperature is not None:
-            gen_config["generation_config"]["temperature"] = request.temperature
+            cfg_kwargs["temperature"] = request.temperature
         if request.stop_sequences:
-            gen_config["generation_config"]["stop_sequences"] = request.stop_sequences
-
+            cfg_kwargs["stop_sequences"] = request.stop_sequences
         if request.json_mode:
-            try:
-                import google.generativeai.types as gtypes  # type: ignore
-                gen_config["generation_config"]["response_mime_type"] = "application/json"
-            except ImportError:
-                pass
-
+            cfg_kwargs["response_mime_type"] = "application/json"
         if request.tools:
-            gen_config["tools"] = self._tools_to_gemini(request.tools)
+            cfg_kwargs["tools"] = self._tools_to_gemini(request.tools)
+
+        try:
+            from google.genai import types as gtypes  # type: ignore
+            gen_config: Any = gtypes.GenerateContentConfig(**cfg_kwargs)
+        except ImportError:
+            gen_config = cfg_kwargs
 
         return contents, gen_config
 
@@ -510,7 +525,7 @@ class GeminiProvider(AIProvider):
         tokens_in   = getattr(usage_meta, "prompt_token_count", 0) or 0
         tokens_out  = getattr(usage_meta, "candidates_token_count", 0) or 0
 
-        info        = _MODEL_MAP.get(model_name, _MODEL_MAP["gemini-2.5-flash"])
+        info        = _MODEL_MAP.get(model_name, _MODEL_MAP["gemini-3.5-flash-lite"])
         cost_in     = (tokens_in  / 1_000) * info.cost_per_1k_input
         cost_out    = (tokens_out / 1_000) * info.cost_per_1k_output
 

@@ -269,7 +269,7 @@ class JARVISLauncher:
         from jarvis.agent.ai.providers.gemini import GeminiProvider
 
         registry = ProviderRegistry()
-        registry.register(GeminiProvider(default_model="gemini-flash-latest"))
+        registry.register(GeminiProvider(default_model=agent_cfg.gemini_model))
         
         ai_metrics = MetricsCollector()
         ai_quota = QuotaManager()

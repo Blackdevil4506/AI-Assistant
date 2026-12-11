@@ -7,6 +7,7 @@
 # ── LLM clients ───────────────────────────────────────────────────────────────
 groq>=0.9.0               # Already in requirements-voice.txt — listed for clarity
 mistralai>=1.2.0          # Mistral fallback LLM
+google-genai>=3.9         # Google Gemini SDK
 
 # ── System tools ──────────────────────────────────────────────────────────────
 psutil>=6.0.0             # CPU / RAM / disk / process info

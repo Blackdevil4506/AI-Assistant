@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 from typing import List, Optional
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -45,6 +45,17 @@ class AgentConfig(BaseSettings):
     mistral_model: str = Field(
         "mistral-large-latest",
         description="Mistral model for fallback. mistral-large-latest supports function calling.",
+    )
+    # Gemini
+    gemini_api_key: Optional[str] = Field(
+        None,
+        validation_alias=AliasChoices("JARVIS_AGENT_GEMINI_API_KEY", "GEMINI_API_KEY"),
+        description="Gemini API key (reads JARVIS_AGENT_GEMINI_API_KEY or GEMINI_API_KEY).",
+    )
+    gemini_model: str = Field(
+        "gemini-3.5-flash-lite",
+        validation_alias=AliasChoices("JARVIS_AGENT_GEMINI_MODEL", "GEMINI_MODEL"),
+        description="Default Gemini model.",
     )
 
     # ── Response behaviour ────────────────────────────────────────────────────

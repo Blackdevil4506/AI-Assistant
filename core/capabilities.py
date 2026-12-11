@@ -274,10 +274,11 @@ def check_memory() -> CapabilityReport:
         )
 
     # Check embedding provider readiness
-    gemini_key = os.getenv("GEMINI_API_KEY", "")
+    from jarvis.core.agent_config import get_agent_config
+    gemini_key = get_agent_config().gemini_api_key or ""
     has_genai = False
     try:
-        import google.generativeai
+        import google.genai  # type: ignore  # noqa: F401
         has_genai = True
     except ImportError:
         pass
@@ -383,7 +384,7 @@ def get_system_health() -> Dict[str, Any]:
         "OfflineTTS": pyttsx3_status,
         "EdgeTTS": edge_status,
         "VoicePipeline": voice_status,
-        "LLMProvider": f"{llm_status} ({llm_diag['llm_engine']}:{llm_diag['groq_credential']})",
+        "LLMProvider": f"{llm_status} ({llm_diag['llm_engine']}:{llm_diag['groq_credential']}, gemini:{'PRESENT' if (cfg.gemini_api_key or '').strip() else 'MISSING'})",
         "Confirmation": confirmation_status,
         "EventBus": eventbus_status,
     }
