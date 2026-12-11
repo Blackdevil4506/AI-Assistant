@@ -70,7 +70,7 @@ async def test_generate_maps_messages_and_returns_response():
 
     call_kwargs = mock_client.models.generate_content.call_args.kwargs
     assert call_kwargs["config"].system_instruction == "Be concise."
-    roles = [c["role"] for c in call_kwargs["contents"]]
+    roles = [c.role for c in call_kwargs["contents"]]
     assert roles == ["user", "model", "user"]
 
 
@@ -252,3 +252,54 @@ async def test_live_gemini_tool_calling():
         AIRequest(messages=[AIMessage(role="user", content="What time is it in Tokyo? Use the tool.")], tools=[tool])
     )
     assert any(tc.name == "get_time" and "timezone" in tc.arguments for tc in resp.tool_calls)
+
+
+@pytest.mark.asyncio
+async def test_messages_to_contents_tool_round_trip():
+    from jarvis.agent.ai.provider import AIToolCall
+    provider = GeminiProvider(api_key="test-key")
+    fake_raw = SimpleNamespace(
+        text="10:42 JST",
+        candidates=[SimpleNamespace(content=SimpleNamespace(parts=[SimpleNamespace(text="10:42 JST")]), finish_reason=SimpleNamespace(name="STOP"))],
+        usage_metadata=SimpleNamespace(prompt_token_count=10, candidates_token_count=3),
+    )
+    mock_client = MagicMock()
+    mock_client.models.generate_content.return_value = fake_raw
+    provider._client = mock_client
+
+    msgs = [
+        AIMessage(role="user", content="Time in Tokyo?"),
+        AIMessage(role="assistant", content="", tool_calls=[AIToolCall(id="get_time", name="get_time", arguments={"timezone": "Asia/Tokyo"})]),
+        AIMessage(role="tool", name="get_time", tool_call_id="get_time", content="10:42 JST"),
+    ]
+    await provider.generate(AIRequest(messages=msgs))
+    contents = mock_client.models.generate_content.call_args.kwargs["contents"]
+    assert contents[1].parts[0].function_call.name == "get_time"
+    assert contents[2].parts[0].function_response.name == "get_time"
+
+
+@pytest.mark.asyncio
+async def test_live_gemini_tool_round_trip():
+    if os.environ.get("JARVIS_LIVE_TESTS") != "1":
+        pytest.skip("JARVIS_LIVE_TESTS != 1")
+    key = get_agent_config().gemini_api_key
+    if not key:
+        pytest.skip("GEMINI_API_KEY not configured")
+
+    from jarvis.agent.ai.provider import AIToolDefinition
+    provider = GeminiProvider(api_key=key)
+    tool = AIToolDefinition(
+        name="get_time",
+        description="Get the current time for a given timezone.",
+        parameters={"type": "object", "properties": {"timezone": {"type": "string"}}, "required": ["timezone"]},
+    )
+    history = [AIMessage(role="user", content="What time is it in Tokyo? Use the tool.")]
+    resp1 = await provider.generate(AIRequest(messages=history, tools=[tool]))
+    assert resp1.tool_calls
+    tc = resp1.tool_calls[0]
+
+    history.append(AIMessage(role="assistant", content="", tool_calls=[tc]))
+    history.append(AIMessage(role="tool", name=tc.name, tool_call_id=tc.id, content="The time in Asia/Tokyo is 10:42"))
+    resp2 = await provider.generate(AIRequest(messages=history, tools=[tool]))
+    assert "10:42" in resp2.text
+    assert resp2.tool_calls == []

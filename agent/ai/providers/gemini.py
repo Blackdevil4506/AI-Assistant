@@ -5,7 +5,7 @@ GeminiProvider — Google Gemini adapter for the JARVIS AI Provider Layer.
 
 Supported models:
   gemini-3.5-flash-lite — fastest, lowest cost, 1 M token context, vision
-  gemini-2.5-pro        — highest quality, 1 M token context, reasoning, vision
+  gemini-3.6-flash      — higher quality, 1 M token context, vision
 
 SDK:  google-genai  (pip install google-genai)
 Key:  GEMINI_API_KEY  environment variable
@@ -76,8 +76,8 @@ _MODELS: List[AIModelInfo] = [
         context_window      = 1_000_000,
         max_output_tokens   = 65_536,
         capabilities        = _FLASH_CAPS,
-        cost_per_1k_input   = 0.000075,
-        cost_per_1k_output  = 0.0003,
+        cost_per_1k_input   = 0.0003,   # $0.30 / 1M
+        cost_per_1k_output  = 0.0025,   # $2.50 / 1M
         currency            = "USD",
         is_default          = True,
     ),
@@ -87,8 +87,8 @@ _MODELS: List[AIModelInfo] = [
         context_window      = 1_000_000,
         max_output_tokens   = 65_536,
         capabilities        = _FLASH_CAPS,
-        cost_per_1k_input   = 0.000075,
-        cost_per_1k_output  = 0.0003,
+        cost_per_1k_input   = 0.0015,   # $1.50 / 1M
+        cost_per_1k_output  = 0.0075,   # $7.50 / 1M
         currency            = "USD",
         is_default          = False,
     ),
@@ -363,82 +363,66 @@ class GeminiProvider(AIProvider):
 
     def _messages_to_contents(self, messages: List[AIMessage]) -> list:
         """
-        Map AIMessage list → Gemini content list.
-
-        Gemini API:
-          - Roles are "user" or "model" (not "assistant")
-          - System prompt must be passed as system_instruction separately OR
-            prepended as a user turn (we prepend for broad SDK compatibility)
-          - Tool results use role "user" with a FunctionResponse part
+        Map AIMessage list → google.genai types.Content list.
         """
+        from google.genai import types as gtypes  # type: ignore
+
         contents = []
         for msg in messages:
             if msg.role == "system":
-                # Prepend system content as a user message with a marker
-                contents.append({
-                    "role":  "user",
-                    "parts": [{"text": f"[SYSTEM CONTEXT]\n{msg.content}"}],
-                })
-                contents.append({
-                    "role":  "model",
-                    "parts": [{"text": "Understood."}],
-                })
+                contents.append(gtypes.Content(
+                    role="user",
+                    parts=[gtypes.Part.from_text(text=f"[SYSTEM CONTEXT]\n{msg.content}")],
+                ))
+                contents.append(gtypes.Content(
+                    role="model",
+                    parts=[gtypes.Part.from_text(text="Understood.")],
+                ))
                 continue
 
             if msg.role == "tool":
-                import json
-                try:
-                    result_data = json.loads(msg.content)
-                except Exception:
-                    result_data = {"result": msg.content}
-                
-                contents.append({
-                    "role": "user",
-                    "parts": [{
-                        "function_response": {
-                            "name": msg.name or msg.tool_call_id or "unknown",
-                            "response": result_data,
-                        }
-                    }]
-                })
+                contents.append(gtypes.Content(
+                    role="user",
+                    parts=[gtypes.Part.from_function_response(
+                        name=msg.name or msg.tool_call_id or "unknown",
+                        response={"result": msg.content},
+                    )],
+                ))
                 continue
 
-            role  = "model" if msg.role == "assistant" else "user"
+            role = "model" if msg.role == "assistant" else "user"
             parts: list = []
 
             if msg.content:
-                parts.append({"text": msg.content})
+                parts.append(gtypes.Part.from_text(text=msg.content))
 
             if msg.tool_calls:
                 for tc in msg.tool_calls:
-                    parts.append({
-                        "function_call": {
-                            "name": tc.name,
-                            "args": tc.arguments,
-                        }
-                    })
+                    sig = getattr(tc, "thought_signature", None)
+                    if sig is not None:
+                        parts.append(gtypes.Part(
+                            function_call=gtypes.FunctionCall(name=tc.name, args=tc.arguments),
+                            thought_signature=sig,
+                        ))
+                    else:
+                        parts.append(gtypes.Part.from_function_call(
+                            name=tc.name,
+                            args=tc.arguments,
+                        ))
 
-            # Vision: inline image bytes as base64-encoded parts
             if msg.images:
                 import base64
                 for img in msg.images:
                     if hasattr(img, "data") and hasattr(img, "mime_type"):
                         mime = img.mime_type
-                        b64_data = img.to_base64() if hasattr(img, "to_base64") else base64.b64encode(img.data).decode()
+                        raw_bytes = img.data
                     else:
                         mime = "image/jpeg"
-                        b64_data = base64.b64encode(img).decode()
-
-                    parts.append({
-                        "inline_data": {
-                            "mime_type": mime,
-                            "data":      b64_data,
-                        }
-                    })
+                        raw_bytes = bytes(img)
+                    parts.append(gtypes.Part.from_bytes(data=raw_bytes, mime_type=mime))
 
             if parts:
-                contents.append({"role": role, "parts": parts})
-
+                contents.append(gtypes.Content(role=role, parts=parts))
 
         return contents
 
@@ -494,11 +478,15 @@ class GeminiProvider(AIProvider):
                     fc = part.function_call
                     import json
                     args = dict(fc.args) if hasattr(fc, "args") else {}
-                    tool_calls.append(AIToolCall(
+                    tc_obj = AIToolCall(
                         id        = fc.name,
                         name      = fc.name,
                         arguments = args,
-                    ))
+                    )
+                    sig = getattr(part, "thought_signature", None)
+                    if sig is not None:
+                        setattr(tc_obj, "thought_signature", sig)
+                    tool_calls.append(tc_obj)
         except (IndexError, AttributeError):
             pass
 
