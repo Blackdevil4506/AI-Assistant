@@ -9,6 +9,19 @@ import sys
 from pathlib import Path
 import pytest
 
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "live: marks tests that hit live network/API endpoints")
+
+
+def pytest_collection_modifyitems(config, items):
+    if os.environ.get("JARVIS_LIVE_TESTS") == "1":
+        return
+    skip_live = pytest.mark.skip(reason="Live network test skipped (set JARVIS_LIVE_TESTS=1 to run)")
+    for item in items:
+        if "live_web_search" in item.name or item.get_closest_marker("live"):
+            item.add_marker(skip_live)
+
 _SECRET_SUBSTRINGS = (
     "GROQ",
     "GEMINI",

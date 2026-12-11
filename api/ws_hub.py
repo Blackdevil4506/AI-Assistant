@@ -12,6 +12,7 @@ New additions vs previous build (sourced from old core/websocket_hub.py):
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import time
@@ -366,7 +367,7 @@ class WSHub:
         # Notify internal event handlers
         for handler in self._event_handlers.get(evt_str, []):
             try:
-                if asyncio.iscoroutinefunction(handler):
+                if inspect.iscoroutinefunction(handler):
                     await handler(data or {})
                 else:
                     handler(data or {})

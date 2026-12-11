@@ -48,11 +48,11 @@ if TYPE_CHECKING:
 )
 async def web_search(query: str, max_results: int = 5) -> ToolResult:
     try:
-        from duckduckgo_search import DDGS  # type: ignore
+        from ddgs import DDGS  # type: ignore
     except ImportError:
         return (
-            "duckduckgo_search is not installed. "
-            "Run: pip install duckduckgo-search"
+            "ddgs is not installed. "
+            "Run: pip install ddgs"
         )
 
     loop = asyncio.get_running_loop()

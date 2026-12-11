@@ -32,6 +32,7 @@ camera.access           granted: bool, requester: str   (privacy gate events)
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from collections import defaultdict
 from functools import wraps
@@ -109,7 +110,7 @@ class EventBus:
         @wraps(handler)
         async def _once_wrapper(**kwargs: Any) -> None:
             self.off(event, _once_wrapper)
-            if asyncio.iscoroutinefunction(handler):
+            if inspect.iscoroutinefunction(handler):
                 await handler(**kwargs)
             else:
                 handler(**kwargs)
@@ -132,7 +133,7 @@ class EventBus:
 
         for handler in specific:
             try:
-                if asyncio.iscoroutinefunction(handler):
+                if inspect.iscoroutinefunction(handler):
                     await handler(**payload)
                 else:
                     handler(**payload)
@@ -146,7 +147,7 @@ class EventBus:
         # The underscore prefix avoids collisions with any payload key named "event".
         for handler in wildcards:
             try:
-                if asyncio.iscoroutinefunction(handler):
+                if inspect.iscoroutinefunction(handler):
                     await handler(_event=event, **payload)
                 else:
                     handler(_event=event, **payload)

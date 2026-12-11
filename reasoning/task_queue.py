@@ -10,7 +10,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
@@ -143,7 +143,7 @@ class TaskQueue:
         the deferred heap instead of the active priority heap.
         """
         task_id = str(uuid.uuid4())
-        now     = datetime.utcnow()
+        now     = datetime.now(timezone.utc).replace(tzinfo=None)
 
         is_background = plan.priority.value == 5   # TaskPriority.BACKGROUND
         record = _TaskRecord(
@@ -219,7 +219,7 @@ class TaskQueue:
             if result is not None and task_id_out is not None:
                 record = self._records[task_id_out]
                 record.status     = TaskStatus.RUNNING
-                record.started_at = datetime.utcnow()
+                record.started_at = datetime.now(timezone.utc).replace(tzinfo=None)
                 if record.is_background:
                     self._background_running.add(task_id_out)
                 if not self._heap:
@@ -276,7 +276,7 @@ class TaskQueue:
             if record is None:
                 return
             record.status       = TaskStatus.COMPLETED if success else TaskStatus.FAILED
-            record.completed_at = datetime.utcnow()
+            record.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
             self._background_running.discard(task_id)
 
     # ── Listing ───────────────────────────────────────────────────────────────

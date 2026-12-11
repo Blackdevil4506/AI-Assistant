@@ -359,7 +359,7 @@ class TestPhase10225AgentTools:
         mock_module = MagicMock()
         mock_module.DDGS = FakeDDGS
 
-        with patch.dict(sys.modules, {"duckduckgo_search": mock_module}):
+        with patch.dict(sys.modules, {"ddgs": mock_module}):
             res = await web_search("test query")
             assert isinstance(res, ToolResult)
             assert res.success is True

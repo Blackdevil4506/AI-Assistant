@@ -49,12 +49,12 @@ class CapabilityReport:
 def check_web_search() -> CapabilityReport:
     """Probe DuckDuckGo search library and readiness."""
     try:
-        ddg = importlib.import_module("duckduckgo_search")
+        ddg = importlib.import_module("ddgs")
         ver = getattr(ddg, "__version__", "unknown")
         return CapabilityReport(
             name="web_search",
             state=CapabilityState.AVAILABLE,
-            details="duckduckgo-search is installed and ready for free web queries.",
+            details="ddgs is installed and ready for free web queries.",
             installed=True,
             configured=True,
             version=str(ver),
@@ -63,7 +63,7 @@ def check_web_search() -> CapabilityReport:
         return CapabilityReport(
             name="web_search",
             state=CapabilityState.MISSING_DEPENDENCY,
-            details="duckduckgo-search package is not installed.",
+            details="ddgs package is not installed.",
             installed=False,
             configured=False,
         )

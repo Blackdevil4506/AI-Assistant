@@ -15,7 +15,7 @@ pycaw>=20240210           # Windows Core Audio API (set_volume) — Windows only
 Pillow>=10.3.0            # take_screenshot (PIL.ImageGrab)
 
 # ── Web tools ─────────────────────────────────────────────────────────────────
-duckduckgo-search>=6.2.0  # Free web search — no API key needed
+ddgs>=6.2.0               # Free web search — no API key needed
 httpx>=0.27.0             # Already in requirements-api.txt — async HTTP for fetch_page
 
 # ── Optional enhancements ─────────────────────────────────────────────────────

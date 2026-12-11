@@ -262,7 +262,8 @@ class InterferenceMonitor:
         if self.event_bus:
             try:
                 import asyncio
-                if asyncio.iscoroutinefunction(getattr(self.event_bus, "emit", None)):
+import inspect
+                if inspect.iscoroutinefunction(getattr(self.event_bus, "emit", None)):
                     try:
                         loop = asyncio.get_running_loop()
                         loop.create_task(self.event_bus.emit(event_name, **kwargs))
