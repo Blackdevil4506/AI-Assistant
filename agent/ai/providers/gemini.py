@@ -92,28 +92,6 @@ _MODELS: List[AIModelInfo] = [
         currency            = "USD",
         is_default          = False,
     ),
-    AIModelInfo(
-        name                = "gemini-2.5-pro",
-        provider_name       = "gemini",
-        context_window      = 1_000_000,
-        max_output_tokens   = 65_536,
-        capabilities        = _FULL_CAPS,
-        cost_per_1k_input   = 0.00125,   # $1.25 / 1M (≤200K window)
-        cost_per_1k_output  = 0.010,     # $10  / 1M
-        currency            = "USD",
-        is_default          = False,
-    ),
-    AIModelInfo(
-        name                = "gemini-2.5-flash",
-        provider_name       = "gemini",
-        context_window      = 1_000_000,
-        max_output_tokens   = 65_536,
-        capabilities        = _FLASH_CAPS,
-        cost_per_1k_input   = 0.000075,  # $0.075 / 1M
-        cost_per_1k_output  = 0.0003,    # $0.30  / 1M
-        currency            = "USD",
-        is_default          = False,
-    ),
 ]
 
 _MODEL_MAP: Dict[str, AIModelInfo] = {m.name: m for m in _MODELS}
@@ -342,13 +320,9 @@ class GeminiProvider(AIProvider):
         if request.model and request.model in _MODEL_MAP:
             return request.model
 
-        # Auto-select: use Pro when reasoning capability is flagged in metadata
-        if request.metadata.get("prefer_quality"):
-            return "gemini-2.5-pro"
-
-        # Use Pro for very long context (>100K tokens estimated)
-        if request.estimated_input_tokens() > 100_000:
-            return "gemini-2.5-pro"
+        # Auto-select: use 3.6-flash when higher quality or very long context is needed
+        if request.metadata.get("prefer_quality") or request.estimated_input_tokens() > 100_000:
+            return "gemini-3.6-flash"
 
         return self._default_model
 
@@ -470,15 +444,28 @@ class GeminiProvider(AIProvider):
 
     @staticmethod
     def _tools_to_gemini(tools: List[AIToolDefinition]) -> list:
-        """Convert AIToolDefinition list to Gemini function declaration format."""
+        """Convert AIToolDefinition list to google.genai Tool(function_declarations=[...])."""
+        from google.genai import types as gtypes  # type: ignore
+
+        use_json_schema = "parameters_json_schema" in getattr(
+            gtypes.FunctionDeclaration, "model_fields", {}
+        )
         declarations = []
         for tool in tools:
-            declarations.append({
-                "name":        tool.name,
-                "description": tool.description,
-                "parameters":  tool.parameters,
-            })
-        return [{"function_declarations": declarations}]
+            if use_json_schema:
+                decl = gtypes.FunctionDeclaration(
+                    name=tool.name,
+                    description=tool.description,
+                    parameters_json_schema=tool.parameters,
+                )
+            else:
+                decl = gtypes.FunctionDeclaration(
+                    name=tool.name,
+                    description=tool.description,
+                    parameters=tool.parameters,
+                )
+            declarations.append(decl)
+        return [gtypes.Tool(function_declarations=declarations)]
 
     # ── Response building ──────────────────────────────────────────────────────
 
