@@ -56,6 +56,8 @@ class SileroVAD(VADEngine):
     if the model isn't cached in torch hub (~1.8 MB total).
     """
 
+    _warned_inference_error: bool = False
+
     def __init__(self, threshold: float = 0.5) -> None:
         self._threshold = threshold
         self._model     = None
@@ -84,12 +86,16 @@ class SileroVAD(VADEngine):
 
         try:
             arr    = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+            if len(arr) < 512:
+                arr = np.pad(arr, (0, 512 - len(arr)))
             tensor = self._torch.from_numpy(arr).unsqueeze(0)  # shape: (1, N)
             with self._torch.no_grad():
                 score = float(self._model(tensor, sample_rate).item())
             return score >= self._threshold
         except Exception as exc:
-            logger.debug(f"Silero VAD inference error: {exc}")
+            if not SileroVAD._warned_inference_error:
+                SileroVAD._warned_inference_error = True
+                logger.warning(f"Silero VAD inference error (failing open): {exc}")
             return True  # Fail open
 
     def reset_state(self) -> None:

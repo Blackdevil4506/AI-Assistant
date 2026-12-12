@@ -84,6 +84,13 @@ class VoiceConfig(BaseSettings):
     input_device_index: Optional[int] = Field(
         None, description="sounddevice device index; None = OS default"
     )
+    input_device_name: str = Field(
+        "auto", description="'auto' or comma-separated input device name hints (JARVIS_INPUT_DEVICE_NAME)"
+    )
+    input_host_api_order: List[str] = Field(
+        default=["Windows DirectSound", "MME", "Windows WASAPI"],
+        description="Host API preference order when matching input_device_name",
+    )
 
     # ── VAD ───────────────────────────────────────────────────────────────────
     vad_threshold: float = Field(0.5, ge=0.0, le=1.0)
@@ -118,6 +125,7 @@ class VoiceConfig(BaseSettings):
     local_whisper_compute_type: str = Field(
         "float16", description="float16 (GPU) | int8 (CPU/low-VRAM)"
     )
+    local_whisper_beam_size: int = Field(1, ge=1, description="Beam size for faster-whisper")
 
     # ── TTS ───────────────────────────────────────────────────────────────────
     tts_engine: str = Field(

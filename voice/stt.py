@@ -95,6 +95,36 @@ class GroqSTT(STTEngine):
 
 # ── faster-whisper (local GPU / CPU) ─────────────────────────────────────────
 
+def _prepare_cuda_dll_paths() -> None:
+    """On Windows, add nvidia/*/bin directories to PATH and os.add_dll_directory (idempotent)."""
+    import importlib.util
+    import os
+    import sys
+    if sys.platform != "win32":
+        return
+    spec = importlib.util.find_spec("nvidia")
+    if not spec or not spec.submodule_search_locations:
+        return
+    current_path = os.environ.get("PATH", "")
+    path_parts = current_path.split(os.pathsep) if current_path else []
+    added = []
+    for root in spec.submodule_search_locations:
+        if not os.path.isdir(root):
+            continue
+        for entry in os.listdir(root):
+            bin_dir = os.path.join(root, entry, "bin")
+            if os.path.isdir(bin_dir):
+                if hasattr(os, "add_dll_directory"):
+                    try:
+                        os.add_dll_directory(bin_dir)
+                    except OSError:
+                        pass
+                if bin_dir not in path_parts and bin_dir not in added:
+                    added.append(bin_dir)
+    if added:
+        os.environ["PATH"] = os.pathsep.join(added + path_parts)
+
+
 class FasterWhisperSTT(STTEngine):
     """
     Local Whisper via faster-whisper (CTranslate2 backend).
@@ -115,7 +145,11 @@ class FasterWhisperSTT(STTEngine):
         model_size:   str            = "medium",
         device:       str            = "cuda",
         compute_type: Optional[str]  = None,   # None = auto-detect
+        beam_size:    int            = 1,
     ) -> None:
+        if device in ("cuda", "auto"):
+            _prepare_cuda_dll_paths()
+
         from faster_whisper import WhisperModel  # type: ignore
 
         # Auto-detect compute type based on device
@@ -133,24 +167,32 @@ class FasterWhisperSTT(STTEngine):
                 compute_type       = compute_type,
                 num_workers        = 2,
             )
-        except Exception:
+        except Exception as exc:
             # CUDA unavailable — fall back to CPU
             if device == "cuda":
-                logger.warning("CUDA unavailable — retrying on CPU (int8)")
+                cpu_model = model_size if model_size in ("tiny", "base", "small") else "small"
+                logger.warning(f"CUDA unavailable ({exc}) — retrying on CPU (int8, {cpu_model})")
                 self._model = WhisperModel(
-                    model_size_or_path = model_size,
+                    model_size_or_path = cpu_model,
                     device             = "cpu",
                     compute_type       = "int8",
                     num_workers        = 2,
                 )
                 device       = "cpu"
                 compute_type = "int8"
+                model_size   = cpu_model
             else:
                 raise
 
         self._device       = device
         self._compute_type = compute_type
+        self._beam_size    = beam_size
         logger.info(f"faster-whisper ready in {time.monotonic()-t0:.1f}s")
+
+    def warmup(self) -> None:
+        """Run a 1-second silence transcription to warm up model/CUDA kernels."""
+        silence = b"\x00\x00" * 16_000
+        self.transcribe(silence, sample_rate=16_000)
 
     def transcribe(self, pcm: bytes, sample_rate: int = 16_000) -> TranscriptionResult:
         """
@@ -170,7 +212,7 @@ class FasterWhisperSTT(STTEngine):
 
         segments, info = self._model.transcribe(
             audio_f32,
-            beam_size                  = 5,
+            beam_size                  = getattr(self, "_beam_size", 1),
             language                   = "en",
             vad_filter                 = True,
             vad_parameters             = {"threshold": 0.5},
@@ -201,6 +243,14 @@ class HybridSTT(STTEngine):
         self._primary     = primary
         self._fallback    = fallback
         self._fail_streak = 0
+
+    def warmup(self) -> None:
+        """Warm up the local fallback engine without touching Groq."""
+        if self._fallback is not None and hasattr(self._fallback, "warmup"):
+            try:
+                self._fallback.warmup()
+            except Exception as exc:
+                logger.warning(f"HybridSTT local warmup failed: {exc}")
 
     def transcribe(self, pcm: bytes, sample_rate: int = 16_000) -> TranscriptionResult:
         if self._fail_streak >= self._FAILOVER_THRESHOLD:
@@ -284,6 +334,7 @@ def build_stt_engine(cfg) -> STTEngine:
                 model_size   = cfg.local_whisper_model,
                 device       = cfg.local_whisper_device,
                 compute_type = cfg.local_whisper_compute_type,
+                beam_size    = getattr(cfg, "local_whisper_beam_size", 1),
             )
         except Exception as exc:
             logger.debug(f"faster-whisper unavailable: {exc}, trying openai-whisper")

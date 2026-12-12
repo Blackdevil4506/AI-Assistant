@@ -26,12 +26,14 @@ onnxruntime>=1.18          # Required by openwakeword
 
 # ── VAD ───────────────────────────────────────────────────────────────────────
 silero-vad>=5.1            # Primary VAD — needs torch (install separately above)
-webrtcvad>=2.0.10          # Fallback VAD — pure C, no torch needed
-                           # Windows: pip install webrtcvad-wheels
+webrtcvad-wheels>=2.0.14   # Fallback VAD — pure C, prebuilt Windows wheels
 
 # ── STT ───────────────────────────────────────────────────────────────────────
 groq>=0.9.0                # Groq Python SDK (Whisper API)
 faster-whisper>=1.0.3      # Local Whisper (CTranslate2) — needs torch above
+# optional: GPU Whisper (CUDA 12)
+nvidia-cublas-cu12>=12.9 ; sys_platform == "win32" or sys_platform == "linux"
+nvidia-cudnn-cu12>=9.29 ; sys_platform == "win32" or sys_platform == "linux"
 
 # ── TTS ───────────────────────────────────────────────────────────────────────
 edge-tts>=6.1.12           # Microsoft Edge TTS — free, no API key

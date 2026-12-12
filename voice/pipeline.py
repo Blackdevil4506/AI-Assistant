@@ -425,6 +425,14 @@ class VoicePipeline:
         self._wake.start(on_detect=self._on_wake_word_detected)
         self._vad  = load_vad(threshold=self._cfg.vad_threshold)
         self._stt  = build_stt_engine(self._cfg)
+        if hasattr(self._stt, "warmup"):
+            import threading
+            def _bg_warmup() -> None:
+                try:
+                    self._stt.warmup()
+                except Exception as exc:
+                    logger.warning(f"STT warmup failed: {exc}")
+            threading.Thread(target=_bg_warmup, daemon=True, name="stt_warmup").start()
         self._tts  = build_tts_engine(self._cfg)
         logger.info(
             f"Engines ready | wake={type(self._wake).__name__}  "
@@ -451,14 +459,27 @@ class VoicePipeline:
                 pass
 
         try:
-            self._stream = sd.InputStream(
-                samplerate=self._cfg.sample_rate,
-                channels=1,
-                dtype="int16",
-                blocksize=self._cfg.chunk_frames,
-                device=self._cfg.input_device_index,
-                callback=_cb,
-            )
+            from jarvis.voice.audio_devices import resolve_input_device
+            dev_idx = resolve_input_device(self._cfg)
+            try:
+                self._stream = sd.InputStream(
+                    samplerate=self._cfg.sample_rate,
+                    channels=1,
+                    dtype="int16",
+                    blocksize=self._cfg.chunk_frames,
+                    device=dev_idx,
+                    callback=_cb,
+                )
+            except sd.PortAudioError as exc:
+                logger.warning(f"[VoicePipeline] PortAudioError on device={dev_idx} ({exc}); retrying with device=None")
+                self._stream = sd.InputStream(
+                    samplerate=self._cfg.sample_rate,
+                    channels=1,
+                    dtype="int16",
+                    blocksize=self._cfg.chunk_frames,
+                    device=None,
+                    callback=_cb,
+                )
             self._stream.start()
             logger.info(
                 f"Mic stream open | "
