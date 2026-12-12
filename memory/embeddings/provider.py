@@ -31,3 +31,7 @@ class EmbeddingProvider(ABC):
     async def embed_batch(self, texts: List[str]) -> List[List[float]]:
         """Convert a batch of text strings into vector embeddings."""
         ...
+
+    async def embed_query(self, text: str) -> List[float]:
+        """Convert a search query string into a vector embedding."""
+        return await self.embed_text(text)

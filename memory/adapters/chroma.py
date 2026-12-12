@@ -180,7 +180,10 @@ class ChromaLongTermAdapter(LongTermStorageAdapter):
             return []
             
         try:
-            embedding = await self._embedding_provider.embed_text(query)
+            if hasattr(self._embedding_provider, "embed_query"):
+                embedding = await self._embedding_provider.embed_query(query)
+            else:
+                embedding = await self._embedding_provider.embed_text(query)
             
             kwargs: Dict[str, Any] = {
                 "query_embeddings": [embedding],

@@ -639,7 +639,7 @@ class VoicePipeline:
 
         # Playback energy reference
         playback_energy = self._recent_playback_energy
-        playback_active = self._playback.is_playing
+        playback_active = self._playback.is_playing or (self._ctx.state == PipelineState.SPEAKING)
 
         # Multi-signal arbitration:
         # Case A: Self-Speech Echo Protection

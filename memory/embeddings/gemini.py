@@ -69,3 +69,18 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
             return [list(e.values) for e in result.embeddings]
 
         return await loop.run_in_executor(None, _call_embed)
+
+    async def embed_query(self, text: str) -> List[float]:
+        client = self._get_client()
+        loop = asyncio.get_running_loop()
+
+        def _call_embed():
+            from google.genai import types
+            result = client.models.embed_content(
+                model=self._model_name,
+                contents=text,
+                config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY"),
+            )
+            return list(result.embeddings[0].values)
+
+        return await loop.run_in_executor(None, _call_embed)

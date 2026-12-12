@@ -191,8 +191,16 @@ class FasterWhisperSTT(STTEngine):
 
     def warmup(self) -> None:
         """Run a 1-second silence transcription to warm up model/CUDA kernels."""
+        import numpy as np
         silence = b"\x00\x00" * 16_000
-        self.transcribe(silence, sample_rate=16_000)
+        audio_f32 = np.frombuffer(silence, dtype=np.int16).astype(np.float32) / 32768.0
+        segments, _ = self._model.transcribe(
+            audio_f32,
+            beam_size=1,
+            language="en",
+            vad_filter=False,
+        )
+        list(segments)
 
     def transcribe(self, pcm: bytes, sample_rate: int = 16_000) -> TranscriptionResult:
         """

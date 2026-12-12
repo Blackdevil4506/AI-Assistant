@@ -88,3 +88,38 @@ async def test_live_chromadb_semantic_ranking(tmp_path):
     q_vec = await provider.embed_text("what is the capital of France")
     res = col.query(query_embeddings=[q_vec], n_results=3)
     assert res["documents"][0][0] == "Paris is the capital of France"
+
+
+@pytest.mark.asyncio
+async def test_embed_query_uses_retrieval_query():
+    provider = GeminiEmbeddingProvider(api_key="test-key")
+    mock_client = MagicMock()
+    mock_client.models.embed_content.return_value = SimpleNamespace(
+        embeddings=[SimpleNamespace(values=[0.5, 0.6])]
+    )
+    provider._client = mock_client
+
+    vec = await provider.embed_query("search query")
+    assert vec == [0.5, 0.6]
+    kwargs = mock_client.models.embed_content.call_args.kwargs
+    assert kwargs["config"].task_type == "RETRIEVAL_QUERY"
+
+
+@pytest.mark.asyncio
+async def test_chroma_search_calls_embed_query(tmp_path):
+    from memory.adapters.chroma import ChromaLongTermAdapter
+
+    mock_provider = MagicMock()
+    async def _eq(q):
+        return [0.1, 0.2, 0.3]
+    mock_provider.embed_query = MagicMock(side_effect=_eq)
+
+    adapter = ChromaLongTermAdapter.__new__(ChromaLongTermAdapter)
+    adapter._embedding_provider = mock_provider
+    adapter._get_target_collection = MagicMock(
+        return_value=MagicMock(
+            query=MagicMock(return_value={"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]})
+        )
+    )
+    await adapter.search("test query")
+    mock_provider.embed_query.assert_called_once_with("test query")

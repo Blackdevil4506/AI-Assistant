@@ -74,3 +74,24 @@ def test_hybrid_stt_warmup_calls_local_only():
 
     h_none = HybridSTT(FakeGroq(), None)
     h_none.warmup()
+
+
+def test_faster_whisper_warmup_disables_vad_and_consumes_generator():
+    from unittest.mock import MagicMock
+    from voice.stt import FasterWhisperSTT
+
+    stt = FasterWhisperSTT.__new__(FasterWhisperSTT)
+    consumed = {"done": False}
+
+    def _gen():
+        yield MagicMock(text="hi")
+        consumed["done"] = True
+
+    mock_model = MagicMock()
+    mock_model.transcribe.return_value = (_gen(), MagicMock(language="en"))
+    stt._model = mock_model
+
+    stt.warmup()
+    mock_model.transcribe.assert_called_once()
+    assert mock_model.transcribe.call_args.kwargs["vad_filter"] is False
+    assert consumed["done"] is True
