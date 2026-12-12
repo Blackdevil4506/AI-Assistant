@@ -1,10 +1,10 @@
 """
 jarvis/memory/embeddings/gemini.py
 """
-import os
 import asyncio
 from typing import List, Optional
 
+from jarvis.core.agent_config import get_agent_config
 from jarvis.memory.embeddings.provider import EmbeddingProvider
 
 class GeminiEmbeddingProvider(EmbeddingProvider):
@@ -18,7 +18,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         model_name: str = "models/gemini-embedding-001",
         dimension: int = 3072,
     ) -> None:
-        self._api_key = api_key or os.getenv("GEMINI_API_KEY", "")
+        self._api_key = api_key or get_agent_config().gemini_api_key or ""
         self._model_name = model_name
         self._dimension = dimension
         self._client = None
@@ -34,37 +34,38 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
     def _get_client(self):
         if self._client is not None:
             return self._client
-        import google.generativeai as genai
+        from google import genai
         if not self._api_key:
             raise ValueError("GEMINI_API_KEY is not set for embeddings.")
-        genai.configure(api_key=self._api_key)
-        self._client = genai
+        self._client = genai.Client(api_key=self._api_key)
         return self._client
 
     async def embed_text(self, text: str) -> List[float]:
-        genai = self._get_client()
+        client = self._get_client()
         loop = asyncio.get_running_loop()
-        
+
         def _call_embed():
-            result = genai.embed_content(
+            from google.genai import types
+            result = client.models.embed_content(
                 model=self._model_name,
-                content=text,
-                task_type="retrieval_document"
+                contents=text,
+                config=types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
             )
-            return result['embedding']
-            
+            return list(result.embeddings[0].values)
+
         return await loop.run_in_executor(None, _call_embed)
 
     async def embed_batch(self, texts: List[str]) -> List[List[float]]:
-        genai = self._get_client()
+        client = self._get_client()
         loop = asyncio.get_running_loop()
-        
+
         def _call_embed():
-            result = genai.embed_content(
+            from google.genai import types
+            result = client.models.embed_content(
                 model=self._model_name,
-                content=texts,
-                task_type="retrieval_document"
+                contents=texts,
+                config=types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
             )
-            return result['embedding']
-            
+            return [list(e.values) for e in result.embeddings]
+
         return await loop.run_in_executor(None, _call_embed)
