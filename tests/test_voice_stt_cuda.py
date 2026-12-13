@@ -95,3 +95,44 @@ def test_faster_whisper_warmup_disables_vad_and_consumes_generator():
     mock_model.transcribe.assert_called_once()
     assert mock_model.transcribe.call_args.kwargs["vad_filter"] is False
     assert consumed["done"] is True
+
+
+def test_groq_stt_passes_language_and_prompt():
+    from unittest.mock import MagicMock
+    from voice.stt import GroqSTT
+
+    stt = GroqSTT.__new__(GroqSTT)
+    stt._model = "whisper-large-v3"
+    stt._language = "en"
+    stt._prompt = "Jarvis. Hey Jarvis."
+    stt._client = MagicMock()
+    stt._client.audio.transcriptions.create.return_value = MagicMock(text="Hey Jarvis", language="en")
+
+    res = stt.transcribe(b"\x00\x00" * 1600, sample_rate=16000)
+    assert res.text == "Hey Jarvis"
+    kwargs = stt._client.audio.transcriptions.create.call_args.kwargs
+    assert kwargs["language"] == "en"
+    assert kwargs["prompt"] == "Jarvis. Hey Jarvis."
+
+
+def test_faster_whisper_stt_passes_language_without_prompt_or_hotwords():
+    from unittest.mock import MagicMock
+    from voice.stt import FasterWhisperSTT
+
+    stt = FasterWhisperSTT.__new__(FasterWhisperSTT)
+    stt._device = "cuda"
+    stt._compute_type = "float16"
+    stt._beam_size = 1
+    stt._language = "en"
+    stt._initial_prompt = "Jarvis. Hey Jarvis."
+    stt._hotwords = "Jarvis Chennai"
+    mock_model = MagicMock()
+    mock_model.transcribe.return_value = ([MagicMock(text="Hey Jarvis")], MagicMock(language="en"))
+    stt._model = mock_model
+
+    res = stt.transcribe(b"\x00\x00" * 1600, sample_rate=16000)
+    assert res.text == "Hey Jarvis"
+    kwargs = mock_model.transcribe.call_args.kwargs
+    assert kwargs["language"] == "en"
+    assert "initial_prompt" not in kwargs
+    assert "hotwords" not in kwargs

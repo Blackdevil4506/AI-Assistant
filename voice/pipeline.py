@@ -366,6 +366,7 @@ class VoicePipeline:
 
     async def speak(self, text: str, *, rate: Optional[str] = None, pitch: Optional[str] = None, volume: Optional[str] = None) -> None:
         """Directly trigger TTS with optional vocal modulation (for proactive announcements)."""
+        logger.info(f"[tts] speak source=proactive text={text[:120]!r}")
         await self._do_speak(text, rate=rate, pitch=pitch, volume=volume)
 
     # ── Sleep / wake / mute ───────────────────────────────────────────────
@@ -951,6 +952,7 @@ class VoicePipeline:
             return
 
         if response and response.strip():
+            logger.info(f"[reply] {response.strip()[:200]}")
             await self._do_speak(response)
         else:
             self._enter_follow_up_or_idle()
@@ -993,6 +995,7 @@ class VoicePipeline:
         self._active_synth_pool = pool
 
         async def _feed_sentences_to_pool():
+            n_sentences = 0
             try:
                 async for event in session:
                     if pool.is_cancelled:
@@ -1003,8 +1006,12 @@ class VoicePipeline:
                         StreamEventType.MILESTONE,
                     ):
                         if event.text and event.text.strip():
-                            await pool.submit_sentence(event.text.strip())
+                            s = event.text.strip()
+                            logger.info(f"[reply] {s[:200]}")
+                            n_sentences += 1
+                            await pool.submit_sentence(s)
             finally:
+                logger.info(f"[reply] stream ended, sentences={n_sentences}")
                 await pool.finish_input()
 
         feeder_task = asyncio.create_task(_feed_sentences_to_pool(), name=f"TTS-Feeder-{session.session_id}")

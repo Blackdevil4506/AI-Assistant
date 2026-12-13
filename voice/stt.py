@@ -63,10 +63,18 @@ class GroqSTT(STTEngine):
         distil-whisper-large-v3-en English-only, fastest
     """
 
-    def __init__(self, api_key: str, model: str = "whisper-large-v3") -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "whisper-large-v3",
+        language: str = "en",
+        prompt: str = "",
+    ) -> None:
         from groq import Groq  # type: ignore
         self._client = Groq(api_key=api_key)
         self._model  = model
+        self._language = language
+        self._prompt = prompt
         logger.info(f"GroqSTT ready | model={model}")
 
     def transcribe(self, pcm: bytes, sample_rate: int = 16_000) -> TranscriptionResult:
@@ -76,12 +84,15 @@ class GroqSTT(STTEngine):
         wav       = pcm_to_wav(pcm, sample_rate)
 
         try:
-            resp = self._client.audio.transcriptions.create(
+            kwargs = dict(
                 file            = ("utterance.wav", io.BytesIO(wav), "audio/wav"),
                 model           = self._model,
                 response_format = "verbose_json",
-                language        = "en",
+                language        = getattr(self, "_language", "en"),
             )
+            if getattr(self, "_prompt", ""):
+                kwargs["prompt"] = self._prompt
+            resp = self._client.audio.transcriptions.create(**kwargs)
             return TranscriptionResult(
                 text     = resp.text.strip(),
                 language = getattr(resp, "language", "en"),
@@ -142,11 +153,17 @@ class FasterWhisperSTT(STTEngine):
 
     def __init__(
         self,
-        model_size:   str            = "medium",
-        device:       str            = "cuda",
-        compute_type: Optional[str]  = None,   # None = auto-detect
-        beam_size:    int            = 1,
+        model_size:     str            = "medium",
+        device:         str            = "cuda",
+        compute_type:   Optional[str]  = None,   # None = auto-detect
+        beam_size:      int            = 1,
+        language:       str            = "en",
+        initial_prompt: str            = "",
+        hotwords:       str            = "Jarvis Chennai",
     ) -> None:
+        self._language = language
+        self._initial_prompt = initial_prompt
+        self._hotwords = hotwords
         if device in ("cuda", "auto"):
             _prepare_cuda_dll_paths()
 
@@ -221,7 +238,7 @@ class FasterWhisperSTT(STTEngine):
         segments, info = self._model.transcribe(
             audio_f32,
             beam_size                  = getattr(self, "_beam_size", 1),
-            language                   = "en",
+            language                   = getattr(self, "_language", "en"),
             vad_filter                 = True,
             vad_parameters             = {"threshold": 0.5},
             condition_on_previous_text = False,
@@ -339,10 +356,12 @@ def build_stt_engine(cfg) -> STTEngine:
     def _make_local() -> STTEngine:
         try:
             return FasterWhisperSTT(
-                model_size   = cfg.local_whisper_model,
-                device       = cfg.local_whisper_device,
-                compute_type = cfg.local_whisper_compute_type,
-                beam_size    = getattr(cfg, "local_whisper_beam_size", 1),
+                model_size     = cfg.local_whisper_model,
+                device         = cfg.local_whisper_device,
+                compute_type   = cfg.local_whisper_compute_type,
+                beam_size      = getattr(cfg, "local_whisper_beam_size", 1),
+                language       = getattr(cfg, "stt_language", "en"),
+                initial_prompt = getattr(cfg, "stt_prompt", ""),
             )
         except Exception as exc:
             logger.debug(f"faster-whisper unavailable: {exc}, trying openai-whisper")
@@ -357,7 +376,12 @@ def build_stt_engine(cfg) -> STTEngine:
         if not cfg.groq_api_key:
             logger.warning("JARVIS_GROQ_API_KEY not set — using local STT")
             return _make_local()
-        return GroqSTT(api_key=cfg.groq_api_key, model=cfg.groq_stt_model)
+        return GroqSTT(
+            api_key  = cfg.groq_api_key,
+            model    = cfg.groq_stt_model,
+            language = getattr(cfg, "stt_language", "en"),
+            prompt   = getattr(cfg, "stt_prompt", ""),
+        )
 
     if cfg.stt_engine == "faster_whisper":
         return _make_local()
@@ -369,9 +393,19 @@ def build_stt_engine(cfg) -> STTEngine:
         local_eng = _make_local()
         if isinstance(local_eng, (FasterWhisperSTT, OpenaiWhisperSTT)):
             return HybridSTT(
-                primary  = GroqSTT(api_key=cfg.groq_api_key, model=cfg.groq_stt_model),
+                primary  = GroqSTT(
+                    api_key  = cfg.groq_api_key,
+                    model    = cfg.groq_stt_model,
+                    language = getattr(cfg, "stt_language", "en"),
+                    prompt   = getattr(cfg, "stt_prompt", ""),
+                ),
                 fallback = local_eng,
             )
-        return GroqSTT(api_key=cfg.groq_api_key, model=cfg.groq_stt_model)
+        return GroqSTT(
+            api_key  = cfg.groq_api_key,
+            model    = cfg.groq_stt_model,
+            language = getattr(cfg, "stt_language", "en"),
+            prompt   = getattr(cfg, "stt_prompt", ""),
+        )
 
     return _make_local()

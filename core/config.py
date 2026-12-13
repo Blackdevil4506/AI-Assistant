@@ -126,6 +126,11 @@ class VoiceConfig(BaseSettings):
         "float16", description="float16 (GPU) | int8 (CPU/low-VRAM)"
     )
     local_whisper_beam_size: int = Field(1, ge=1, description="Beam size for faster-whisper")
+    stt_language: str = Field("en", description="STT language code (JARVIS_STT_LANGUAGE)")
+    stt_prompt: str = Field(
+        "Jarvis. Hey Jarvis. Chennai, Tamil Nadu, India.",
+        description="STT vocabulary/context prompt (JARVIS_STT_PROMPT)",
+    )
 
     # ── TTS ───────────────────────────────────────────────────────────────────
     tts_engine: str = Field(
@@ -149,6 +154,10 @@ class VoiceConfig(BaseSettings):
 
     # ── UX Sounds ─────────────────────────────────────────────────────────────
     sounds_enabled: bool = True
+    proactive_speech_enabled: bool = Field(
+        True,
+        description="Allow proactive spoken alerts (JARVIS_PROACTIVE_SPEECH_ENABLED)",
+    )
     wake_sound: Path = BASE_DIR / "assets" / "sounds" / "wake_ding.wav"
     error_sound: Path = BASE_DIR / "assets" / "sounds" / "error.wav"
 
