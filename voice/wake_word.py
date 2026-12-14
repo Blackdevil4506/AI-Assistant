@@ -270,12 +270,13 @@ class OpenWakeWordEngine(WakeWordEngine):
         if self._buf_size < self.OWW_FRAME_SIZE:
             return None
 
-        frame = np.concatenate(self._buf[: self.OWW_FRAME_SIZE // len(chunk)])
-        self._buf = []
-        self._buf_size = 0
+        combined = np.concatenate(self._buf)
+        frame = combined[: self.OWW_FRAME_SIZE]
+        rem = combined[self.OWW_FRAME_SIZE :]
+        self._buf = [rem] if len(rem) > 0 else []
+        self._buf_size = len(rem)
 
-        audio_f32 = frame.astype(np.float32) / 32768.0
-        preds = self._model.predict(audio_f32)
+        preds = self._model.predict(frame)
 
         for name, score in preds.items():
             if score >= self._threshold:
