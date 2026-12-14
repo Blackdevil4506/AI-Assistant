@@ -229,7 +229,8 @@ class PlanExecutor:
                     "event_id":     m_event_id,
                 }
                 if state.mission.status == MissionStatus.COMPLETED:
-                    await self._emit("mission.completed", **event_payload)
+                    if str(getattr(plan, "strategy", "")).upper() != "CONVERSATION":
+                        await self._emit("mission.completed", **event_payload)
                 elif state.mission.status == MissionStatus.FAILED:
                     await self._emit("mission.failed", **event_payload)
                 elif state.mission.status == MissionStatus.BLOCKED:
