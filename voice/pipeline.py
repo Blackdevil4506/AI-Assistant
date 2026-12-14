@@ -968,6 +968,7 @@ class VoicePipeline:
         # detect if a barge-in has superseded this streaming session.
         _stream_turn_gen = self._turn_generation
 
+        self._playback.clear_interrupt()
         session = await agent.handle_stream(transcript, transcript_ts=transcript_ts)
         self._active_cognitive_stream = session
 
@@ -1080,6 +1081,8 @@ class VoicePipeline:
             logger.debug(f"TTS muted — skipping: '{text[:60]}'")
             self._enter_follow_up_or_idle()
             return
+
+        self._playback.clear_interrupt()
 
         self._ctx.transition(PipelineState.SPEAKING)
         await self._emit_state()

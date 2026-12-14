@@ -120,6 +120,10 @@ class InterruptiblePlayback:
         )
         return detection_to_stop_ms
 
+    def clear_interrupt(self) -> None:
+        """Clear a stale interrupt flag at the start of a new spoken turn."""
+        self._interrupt_flag.clear()
+
     async def play_audio_bytes(
         self,
         audio_bytes: bytes,
