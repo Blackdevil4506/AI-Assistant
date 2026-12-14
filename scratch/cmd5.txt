@@ -1,0 +1,131 @@
+﻿
+  voice\pipeline.py:58:    THINKING     = "thinking"
+  voice\pipeline.py:59:    SPEAKING     = "speaking"
+> voice\pipeline.py:60:    FOLLOW_UP    = "follow_up"   # Conversational follow-up dwell window
+  voice\pipeline.py:61:    SLEEPING     = "sleeping"    # Dormant, wake word still monitored
+  voice\pipeline.py:62:    ERROR        = "error"
+  voice\pipeline.py:82:    @property
+  voice\pipeline.py:83:    def is_busy(self) -> bool:
+> voice\pipeline.py:84:        # Note: FOLLOW_UP is conversational but ready to capture immediate speech
+  voice\pipeline.py:85:        return self.state in (PipelineState.LISTENING, PipelineState.TRANSCRIBING, 
+PipelineState.THINKING)
+  voice\pipeline.py:86:
+  voice\pipeline.py:170:
+  voice\pipeline.py:171:        # Conversational dwell settings
+> voice\pipeline.py:172:        self._dwell_s: float = getattr(cfg, "follow_up_dwell_s", 5.0)
+  voice\pipeline.py:173:        self._dwell_task: Optional[asyncio.Task] = None
+  voice\pipeline.py:174:
+  voice\pipeline.py:193:        # not clobber the active LISTENING/TRANSCRIBING state.
+  voice\pipeline.py:194:        self._turn_generation: int = 0
+> voice\pipeline.py:195:        # _dwell_generation: incremented when a FOLLOW_UP dwell period starts or
+  voice\pipeline.py:196:        # is cancelled.  The dwell worker captures a snapshot; only the matching
+> voice\pipeline.py:197:        # generation may emit follow_up_end or transition to IDLE.
+  voice\pipeline.py:198:        self._dwell_generation: int = 0
+  voice\pipeline.py:199:
+  voice\pipeline.py:352:        return _InterruptAdapter(self)
+  voice\pipeline.py:353:
+> voice\pipeline.py:354:    def set_follow_up_dwell(self, seconds: float) -> None:
+  voice\pipeline.py:355:        """Configure conversational follow-up dwell window (typically 4-6s)."""
+  voice\pipeline.py:356:        self._dwell_s = max(0.0, float(seconds))
+  voice\pipeline.py:357:
+> voice\pipeline.py:358:    def is_in_follow_up(self) -> bool:
+> voice\pipeline.py:359:        """Returns True if the pipeline is actively dwelling in FOLLOW_UP state."""
+> voice\pipeline.py:360:        return self._ctx.state == PipelineState.FOLLOW_UP
+  voice\pipeline.py:361:
+  voice\pipeline.py:362:    async def _set_state(self, new_state: PipelineState) -> None:
+  voice\pipeline.py:576:                    self._wake.process_audio(pcm)
+  voice\pipeline.py:577:
+> voice\pipeline.py:578:            elif self._ctx.state == PipelineState.FOLLOW_UP:
+> voice\pipeline.py:579:                # In FOLLOW_UP, any valid human speech immediately starts listening turn
+  voice\pipeline.py:580:                if self._vad and self._vad.is_speech(pcm, self._cfg.sample_rate):
+> voice\pipeline.py:581:                    logger.info("[VoicePipeline] Speech detected in FOLLOW_UP — starting new 
+turn without wake word")
+  voice\pipeline.py:582:                    self._cancel_dwell_timer()
+  voice\pipeline.py:583:                    self._ctx.transition(PipelineState.LISTENING)
+  voice\pipeline.py:840:            return
+  voice\pipeline.py:841:
+> voice\pipeline.py:842:        text = result.text.strip()
+  voice\pipeline.py:843:
+  voice\pipeline.py:844:        # ── Sleep mode: only respond to explicit wake phrases ─────────────
+  voice\pipeline.py:952:            return
+  voice\pipeline.py:953:
+> voice\pipeline.py:954:        if response and response.strip():
+> voice\pipeline.py:955:            logger.info(f"[reply] {response.strip()[:200]}")
+  voice\pipeline.py:956:            await self._do_speak(response)
+  voice\pipeline.py:957:        else:
+> voice\pipeline.py:958:            self._enter_follow_up_or_idle()
+  voice\pipeline.py:959:
+  voice\pipeline.py:960:    async def _do_streaming_thinking(
+  voice\pipeline.py:1005:                        StreamEventType.MILESTONE,
+  voice\pipeline.py:1006:                    ):
+> voice\pipeline.py:1007:                        if event.text and event.text.strip():
+> voice\pipeline.py:1008:                            await pool.submit_sentence(event.text.strip())
+  voice\pipeline.py:1009:            finally:
+  voice\pipeline.py:1010:                await pool.finish_input()
+  voice\pipeline.py:1051:
+  voice\pipeline.py:1052:        if completed_normally:
+> voice\pipeline.py:1053:            self._enter_follow_up_or_idle(expected_turn_gen=_stream_turn_gen)
+  voice\pipeline.py:1054:        else:
+  voice\pipeline.py:1055:            if self._ctx.state in (PipelineState.SPEAKING, PipelineState.THINKING):
+> voice\pipeline.py:1056:                self._enter_follow_up_or_idle(expected_turn_gen=_stream_turn_gen)
+  voice\pipeline.py:1057:
+  voice\pipeline.py:1058:    # ── TTS playback & Adaptive Vocal Delivery ────────────────────────────
+  voice\pipeline.py:1074:        if self._is_muted:
+  voice\pipeline.py:1075:            logger.debug(f"TTS muted — skipping: '{text[:60]}'")
+> voice\pipeline.py:1076:            self._enter_follow_up_or_idle()
+  voice\pipeline.py:1077:            return
+  voice\pipeline.py:1078:
+  voice\pipeline.py:1132:        # The generation was captured at entry to _do_speak (see caller site).
+  voice\pipeline.py:1133:        if completed_normally:
+> voice\pipeline.py:1134:            self._enter_follow_up_or_idle(expected_turn_gen=_speak_turn_gen)
+  voice\pipeline.py:1135:        else:
+  voice\pipeline.py:1136:            # Interrupted / barged-in: if state wasn't updated by caller, safely revert to 
+follow up or idle
+  voice\pipeline.py:1137:            if self._ctx.state == PipelineState.SPEAKING:
+> voice\pipeline.py:1138:                self._enter_follow_up_or_idle(expected_turn_gen=_speak_turn_gen)
+  voice\pipeline.py:1139:
+  voice\pipeline.py:1140:    def _resolve_vocal_modulation(self) -> dict:
+  voice\pipeline.py:1156:        return mod
+  voice\pipeline.py:1157:
+> voice\pipeline.py:1158:    def _enter_follow_up_or_idle(self, *, expected_turn_gen: Optional[int] = None) -> None:
+> voice\pipeline.py:1159:        """Transitions into FOLLOW_UP dwell window or IDLE.
+  voice\pipeline.py:1160:
+  voice\pipeline.py:1161:        Phase 10.2.32: When called from a playback finally-block, the caller
+  voice\pipeline.py:1168:        if expected_turn_gen is not None and expected_turn_gen != self._turn_generation:
+  voice\pipeline.py:1169:            logger.debug(
+> voice\pipeline.py:1170:                f"[VoicePipeline] _enter_follow_up_or_idle: stale turn gen "
+  voice\pipeline.py:1171:                f"(expected={expected_turn_gen}, current={self._turn_generation}) — skipped."
+  voice\pipeline.py:1172:            )
+  voice\pipeline.py:1181:        # If a barge-in already changed state to LISTENING or TRANSCRIBING, do not clobber
+  voice\pipeline.py:1182:        if self._ctx.state in (PipelineState.LISTENING, PipelineState.TRANSCRIBING):
+> voice\pipeline.py:1183:            logger.debug(f"[VoicePipeline] Skipping follow_up transition; state is already 
+{self._ctx.state.value}")
+  voice\pipeline.py:1184:            return
+  voice\pipeline.py:1185:
+  voice\pipeline.py:1186:        if self._dwell_s > 0.05:
+> voice\pipeline.py:1187:            self._ctx.transition(PipelineState.FOLLOW_UP)
+  voice\pipeline.py:1188:            if self._loop:
+  voice\pipeline.py:1189:                self._loop.create_task(self._emit_state())
+  voice\pipeline.py:1205:        async def _dwell_worker(gen: int):
+  voice\pipeline.py:1206:            try:
+> voice\pipeline.py:1207:                await self._bus.emit("pipeline.follow_up_start", dwell_s=self._dwell_s)
+  voice\pipeline.py:1208:                await asyncio.sleep(self._dwell_s)
+  voice\pipeline.py:1209:                # Guard 1: another dwell period has started (or been cancelled)
+  voice\pipeline.py:1214:                    )
+  voice\pipeline.py:1215:                    return
+> voice\pipeline.py:1216:                # Guard 2: state must still be FOLLOW_UP
+> voice\pipeline.py:1217:                if self._ctx.state == PipelineState.FOLLOW_UP:
+  voice\pipeline.py:1218:                    logger.info("[VoicePipeline] Conversational follow-up dwell expired -> 
+IDLE")
+  voice\pipeline.py:1219:                    self._ctx.transition(PipelineState.IDLE)
+  voice\pipeline.py:1220:                    await self._emit_state()
+> voice\pipeline.py:1221:                    await self._bus.emit("pipeline.follow_up_end", reason="timeout")
+  voice\pipeline.py:1222:            except asyncio.CancelledError:
+  voice\pipeline.py:1223:                pass
+  voice\pipeline.py:1311:            await self._do_thinking(result.text)
+  voice\pipeline.py:1312:        else:
+> voice\pipeline.py:1313:            self._enter_follow_up_or_idle()
+  voice\pipeline.py:1314:
+  voice\pipeline.py:1315:    # ── Error recovery ────────────────────────────────────────────────────
+
+

@@ -1,0 +1,424 @@
+﻿
+  agent\acknowledgments.py:53:        classification: TurnClassification,
+  agent\acknowledgments.py:54:        intent_hint: Optional[str] = None,
+  agent\acknowledgments.py:55:    ) -> Optional[str]:
+  agent\acknowledgments.py:56:        """Return a deterministic acknowledgment string or None.
+  agent\acknowledgments.py:57:
+> agent\acknowledgments.py:58:        Conversational / pure Q&A queries bypass acknowledgments so the direct
+  agent\acknowledgments.py:59:        response can be spoken immediately without artificial fillers.
+  agent\acknowledgments.py:60:        """
+> agent\acknowledgments.py:61:        # Conversational / reasoning intents do not get acknowledgments
+  agent\acknowledgments.py:62:        if intent_hint and intent_hint.upper() in (
+> agent\acknowledgments.py:63:            "CONVERSATION", "REASONING", "GREETING", "QUERY", "QUESTION_ANSWER", 
+"QUESTION", "QA", "CHAT"
+  agent\acknowledgments.py:64:        ):
+  agent\acknowledgments.py:65:            return None
+  agent\acknowledgments.py:66:
+  agent\acknowledgments.py:67:        # Interruptions are strictly silent
+  agent\acknowledgments.py:68:        if classification == TurnClassification.INTERRUPTION:
+  agent\core.py:3:─────────────────────
+  agent\core.py:4:AgentCore — the main JARVIS reasoning engine.
+  agent\core.py:5:
+  agent\core.py:6:Responsibilities:
+  agent\core.py:7:  • Receive transcribed text from VoicePipeline.handle()
+> agent\core.py:8:  • Build and maintain a rolling conversation history.
+  agent\core.py:9:  • Build the JARVIS system prompt with live context.
+  agent\core.py:10:  • Run the agentic loop: LLM → tool calls → tool results → LLM → ... → final answer.
+  agent\core.py:11:  • Return the final spoken text to VoicePipeline for TTS.
+  agent\core.py:12:  • Emit agent events to the EventBus (tool calls, responses, errors).
+  agent\core.py:13:
+  agent\core.py:108:            event = self._reasoning_confirmations.get(action_id)
+  agent\core.py:109:            if event:
+  agent\core.py:110:                self._reasoning_confirm_results[action_id] = confirmed
+  agent\core.py:111:                event.set()
+  agent\core.py:112:
+> agent\core.py:113:        # Fallback conversation history used when no MemoryManager is injected
+  agent\core.py:114:        self._history: List[Dict] = []
+  agent\core.py:115:
+  agent\core.py:116:        # Phase 10.2.19 Streaming Voice-to-Reasoning Architecture
+> agent\core.py:117:        from jarvis.agent.turn_state import ConversationTurnState
+  agent\core.py:118:        from jarvis.reasoning.turn_classifier import TurnClassifier
+  agent\core.py:119:        from jarvis.agent.acknowledgments import AcknowledgmentPolicy
+  agent\core.py:120:        from jarvis.agent.ttfa_metrics import TTFATracker
+  agent\core.py:121:
+> agent\core.py:122:        self._turn_state = ConversationTurnState()
+  agent\core.py:123:        self._turn_classifier = TurnClassifier(follow_up_dwell_s=getattr(cfg, "follow_up_dwell_s", 
+8.0))
+  agent\core.py:124:        self._ack_policy = AcknowledgmentPolicy()
+  agent\core.py:125:        self._ttfa_tracker = TTFATracker(bus=bus)
+  agent\core.py:126:        self._active_cognitive_stream = None
+  agent\core.py:127:
+  agent\core.py:158:    def memory(self) -> "Optional[MemoryManager]":
+  agent\core.py:159:        """Return the attached MemoryManager, or None if unconfigured."""
+  agent\core.py:160:        return self._memory
+  agent\core.py:161:
+  agent\core.py:162:    @property
+> agent\core.py:163:    def turn_state(self) -> "ConversationTurnState":
+  agent\core.py:164:        """Return the ephemeral turn state for this AgentCore session."""
+  agent\core.py:165:        return self._turn_state
+  agent\core.py:166:
+  agent\core.py:167:    async def execute_tool(self, tool_name: str, arguments: Dict[str, Any]) -> "ToolResult":
+  agent\core.py:168:
+  agent\core.py:181:    ) -> str:
+  agent\core.py:182:        """
+  agent\core.py:183:        Single-prompt LLM adapter matching ReasoningEngine's LLMCallable
+  agent\core.py:184:        signature. Wraps the same LLM client AgentCore already uses for
+  agent\core.py:185:        the legacy agentic loop — no second LLM client is created.
+> agent\core.py:186:        Includes conversation history and system prompt so conversational steps
+  agent\core.py:187:        possess full dynamic reasoning context.
+  agent\core.py:188:        """
+  agent\core.py:189:        from jarvis.agent.prompt import build_system_prompt
+  agent\core.py:190:
+  agent\core.py:191:        if self._memory:
+  agent\core.py:469:                    pass
+  agent\core.py:470:            self._turn_state.active_plan_id = None
+  agent\core.py:471:
+  agent\core.py:472:
+  agent\core.py:473:        # 5. Deterministic Acknowledgment (Zero LLM)
+> agent\core.py:474:        # Bypassed for conversational / direct Q&A queries to avoid artificial delay
+  agent\core.py:475:        ack = self._ack_policy.get_acknowledgment(
+  agent\core.py:476:            classification, intent_hint=self._turn_state.last_intent
+  agent\core.py:477:        )
+  agent\core.py:478:        if ack:
+  agent\core.py:479:            self._ttfa_tracker.record_ack_emit(ttfa_meas)
+  agent\core.py:725:        }
+  agent\core.py:726:
+  agent\core.py:727:    # ── History management ────────────────────────────────────────────────────
+  agent\core.py:728:
+  agent\core.py:729:    def _trim_history(self) -> None:
+> agent\core.py:730:        """Keep only the last N conversation turns to avoid context overflow."""
+  agent\core.py:731:        max_msgs = self._cfg.history_turns * 2  # user + assistant per turn
+  agent\core.py:732:        if len(self._history) > max_msgs:
+  agent\core.py:733:            self._history = self._history[-max_msgs:]
+  agent\core.py:734:
+  agent\core.py:735:    def clear_history(self) -> None:
+> agent\core.py:736:        """Reset conversation history — useful for starting a fresh session."""
+  agent\core.py:737:        self._history.clear()
+> agent\core.py:738:        logger.info("Conversation history cleared.")
+  agent\core.py:739:
+  agent\core.py:740:    # ── Memory context (stub) ─────────────────────────────────────────────────
+  agent\core.py:741:
+  agent\core.py:742:    async def _get_memory_context(self, query: str) -> Optional[str]:
+  agent\core.py:743:        """
+  agent\llm.py:69:    ) -> LLMResponse:
+  agent\llm.py:70:        """
+  agent\llm.py:71:        Call the LLM and return a unified LLMResponse.
+  agent\llm.py:72:
+  agent\llm.py:73:        Args:
+> agent\llm.py:74:            messages:    Full conversation history including system prompt.
+  agent\llm.py:75:            tools:       Tool schemas in OpenAI function-calling format.
+  agent\llm.py:76:            max_tokens:  Token limit for the response.
+  agent\llm.py:77:            temperature: Sampling temperature.
+  agent\llm.py:78:        """
+  agent\llm.py:79:        ...
+  agent\prompt.py:33:RESPONSE FORMAT & REASONING — critical: your responses are spoken aloud via text-to-speech
+  agent\prompt.py:34:• Dynamically scale response detail based on the user's intent:
+  agent\prompt.py:35:  - Simple factual questions or math: Answer directly and concisely (e.g. state the answer simply 
+without markdown decoration).
+  agent\prompt.py:36:  - Explanations, technical discussions, or complex concepts: Provide clear, naturally structured 
+explanations without artificially capping them to one sentence.
+  agent\prompt.py:37:  - Direct tool actions: Confirm briefly and naturally (e.g., mention what was opened, searched, 
+or changed).
+> agent\prompt.py:38:  - Contextual follow-ups & Conversation history: Use conversation context and memory 
+dynamically; when the user asks "What did I just ask you?" or refers to earlier topics, refer back to the preceding 
+subject or question they asked prior to this meta-question.
+> agent\prompt.py:39:• Avoid repetitive, robotic, or canned conversational phrases. Do not repeatedly use formulas 
+like "All systems nominal, sir", "Standing by", "Done, sir", or "I am unable to perform that action" unless genuinely 
+called for. Speak with varied, intelligent, natural phrasing.
+  agent\prompt.py:40:• Spoken Delivery:
+  agent\prompt.py:41:  - NEVER use markdown in spoken responses: no asterisks (like **bold**), bullet points, hyphens 
+as lists, headers, code fences, or backticks.
+  agent\prompt.py:42:  - For numbers and technical symbols, pronounce or phrase them naturally.
+  agent\prompt.py:43:  - Keep sentences flowing naturally for audio comprehension."""
+  agent\prompt.py:44:
+  agent\ttfa_metrics.py:19:logger = logging.getLogger(__name__)
+  agent\ttfa_metrics.py:20:
+  agent\ttfa_metrics.py:21:
+  agent\ttfa_metrics.py:22:@dataclass
+  agent\ttfa_metrics.py:23:class TTFAMeasurement:
+> agent\ttfa_metrics.py:24:    """TTFA measurement lifecycle for a single conversation turn."""
+  agent\ttfa_metrics.py:25:
+  agent\ttfa_metrics.py:26:    turn_id: str
+  agent\ttfa_metrics.py:27:    classification: TurnClassification
+  agent\ttfa_metrics.py:28:    transcript_ts: float  # Exact monotonic timestamp when STT returned transcript
+  agent\ttfa_metrics.py:29:
+> agent\turn_state.py:1:"""Ephemeral conversation turn state for Phase 10.2.19.
+  agent\turn_state.py:2:
+  agent\turn_state.py:3:Maintained exclusively by AgentCore to track active plans, confirmations,
+  agent\turn_state.py:4:clarifications, and dwell windows without persistent bloat.
+  agent\turn_state.py:5:"""
+  agent\turn_state.py:6:
+  agent\turn_state.py:10:from dataclasses import dataclass
+  agent\turn_state.py:11:from typing import Optional
+  agent\turn_state.py:12:
+  agent\turn_state.py:13:
+  agent\turn_state.py:14:@dataclass
+> agent\turn_state.py:15:class ConversationTurnState:
+> agent\turn_state.py:16:    """Ephemeral conversation turn state tracking."""
+  agent\turn_state.py:17:
+  agent\turn_state.py:18:    last_turn_id: Optional[str] = None
+  agent\turn_state.py:19:    last_user_text: Optional[str] = None
+  agent\turn_state.py:20:    last_response: Optional[str] = None
+  agent\turn_state.py:21:    active_plan_id: Optional[str] = None
+  reasoning\context_synthesizer.py:18:   - MUST NOT become a reasoning authority.
+  reasoning\context_synthesizer.py:19:3. Context Precedence & Hierarchy (Deterministic):
+  reasoning\context_synthesizer.py:20:   1. Explicit user statement (highest semantic precedence)
+  reasoning\context_synthesizer.py:21:   2. Live situational state (bounded TTL)
+  reasoning\context_synthesizer.py:22:   3. Active mission state (authoritative MissionStore references)
+> reasoning\context_synthesizer.py:23:   4. Recent conversation (turn history)
+  reasoning\context_synthesizer.py:24:   5. Persistent long-term memory (MemoryManager)
+  reasoning\context_synthesizer.py:25:   6. Historical / inferred context
+  reasoning\context_synthesizer.py:26:   * Security, privacy classification, and confirmation policies are ALWAYS 
+authoritative
+  reasoning\context_synthesizer.py:27:     and never overridden by semantic precedence.
+  reasoning\context_synthesizer.py:28:4. Reference Resolution (Provenance & Safety):
+  reasoning\context_synthesizer.py:326:    Subordinate contextual reference resolver for pronouns and deictic 
+expressions.
+  reasoning\context_synthesizer.py:327:    Target candidates:
+  reasoning\context_synthesizer.py:328:      A. Current perception entity (foreground window, active URL, UI element)
+  reasoning\context_synthesizer.py:329:      B. Previous tool-result entity (file path, URL, process name, PID)
+  reasoning\context_synthesizer.py:330:      C. Current mission / step reference
+> reasoning\context_synthesizer.py:331:      D. Recent conversational turn entity
+  reasoning\context_synthesizer.py:332:      E. Known contacts / people
+  reasoning\context_synthesizer.py:333:      F. Current topic
+  reasoning\context_synthesizer.py:334:    """
+  reasoning\context_synthesizer.py:335:
+  reasoning\context_synthesizer.py:336:    PRONOUN_PATTERN = re.compile(
+  reasoning\context_synthesizer.py:455:
+  reasoning\context_synthesizer.py:456:            # 4. General pronoun ("it", "that", "this", "the previous one")
+  reasoning\context_synthesizer.py:457:            # Candidate hierarchy:
+  reasoning\context_synthesizer.py:458:            # 1. Fresh previous tool-result entity (e.g. created/read file, 
+downloaded item)
+  reasoning\context_synthesizer.py:459:            # 2. Foreground perception entity
+> reasoning\context_synthesizer.py:460:            # 3. Recent conversation entity
+  reasoning\context_synthesizer.py:461:            target_entity: Optional[ResolvedEntity] = None
+  reasoning\context_synthesizer.py:462:
+  reasoning\context_synthesizer.py:463:            if self._last_tool_result_entity and 
+self._last_tool_result_entity.is_fresh(45.0):
+  reasoning\context_synthesizer.py:464:                target_entity = self._last_tool_result_entity
+  reasoning\context_synthesizer.py:465:            elif situational_snapshot and getattr(situational_snapshot, 
+"window_title", None):
+  reasoning\context_synthesizer.py:475:                        timestamp        = snap_time,
+  reasoning\context_synthesizer.py:476:                        confidence       = 0.80,
+  reasoning\context_synthesizer.py:477:                        privacy_level    = getattr(situational_snapshot, 
+"privacy_level", PrivacyClassification.INTERNAL),
+  reasoning\context_synthesizer.py:478:                    )
+  reasoning\context_synthesizer.py:479:            elif recent_turns:
+> reasoning\context_synthesizer.py:480:                # Check recent turns for file paths, entities, or 
+conversational topics
+  reasoning\context_synthesizer.py:481:                for turn in reversed(recent_turns):
+  reasoning\context_synthesizer.py:482:                    cont = turn.get("content", "")
+  reasoning\context_synthesizer.py:483:                    # Simple path extraction
+  reasoning\context_synthesizer.py:484:                    m_path = 
+re.search(r'([A-Za-z]:[/\\][^\s"\'<>]+|/[^\s"\'<>]+)', cont)
+  reasoning\context_synthesizer.py:485:                    if m_path:
+  reasoning\context_synthesizer.py:492:                            privacy_level    = PrivacyClassification.INTERNAL,
+  reasoning\context_synthesizer.py:493:                        )
+  reasoning\context_synthesizer.py:494:                        break
+  reasoning\context_synthesizer.py:495:
+  reasoning\context_synthesizer.py:496:                if not target_entity and len(recent_turns) > 0 and not 
+is_consequential_query:
+> reasoning\context_synthesizer.py:497:                    # In a multi-turn conversation, general informational 
+pronouns like 'it', 'that', 'this'
+> reasoning\context_synthesizer.py:498:                    # refer to the conversational context/subject discussed in 
+recent turns.
+> reasoning\context_synthesizer.py:499:                    # Resolve to conversational context so the reasoning engine 
+can synthesize dynamically.
+  reasoning\context_synthesizer.py:500:                    last_content = ""
+  reasoning\context_synthesizer.py:501:                    for turn in reversed(recent_turns):
+  reasoning\context_synthesizer.py:502:                        c = turn.get("content", "").strip()
+  reasoning\context_synthesizer.py:503:                        if c:
+  reasoning\context_synthesizer.py:504:                            last_content = c
+  reasoning\context_synthesizer.py:505:                            break
+  reasoning\context_synthesizer.py:506:                    if last_content:
+  reasoning\context_synthesizer.py:507:                        target_entity = ResolvedEntity(
+> reasoning\context_synthesizer.py:508:                            entity_id        = "recent_conversation_topic",
+> reasoning\context_synthesizer.py:509:                            entity_type      = "conversation_topic",
+  reasoning\context_synthesizer.py:510:                            value            = last_content[:150],
+  reasoning\context_synthesizer.py:511:                            source           = "recent_turn",
+  reasoning\context_synthesizer.py:512:                            confidence       = 0.85,
+  reasoning\context_synthesizer.py:513:                            privacy_level    = PrivacyClassification.INTERNAL,
+  reasoning\context_synthesizer.py:514:                        )
+  reasoning\intent.py:19:
+  reasoning\intent.py:20:
+  reasoning\intent.py:21:# ── Enums ─────────────────────────────────────────────────────────────────────
+  reasoning\intent.py:22:
+  reasoning\intent.py:23:class IntentCategory(str, Enum):
+> reasoning\intent.py:24:    CONVERSATION     = "CONVERSATION"
+  reasoning\intent.py:25:    REASONING        = "REASONING"
+  reasoning\intent.py:26:    SYSTEM_CONTROL   = "SYSTEM_CONTROL"
+  reasoning\intent.py:27:    FILE_OPERATION   = "FILE_OPERATION"
+  reasoning\intent.py:28:    WEB_SEARCH       = "WEB_SEARCH"
+  reasoning\intent.py:29:    CODING           = "CODING"
+  reasoning\intent.py:399:            if hits:
+  reasoning\intent.py:400:                scores[category] = hits / len(patterns)
+  reasoning\intent.py:401:
+  reasoning\intent.py:402:        if not scores:
+  reasoning\intent.py:403:            return IntentResult(
+> reasoning\intent.py:404:                intent     = IntentCategory.CONVERSATION,
+  reasoning\intent.py:405:                confidence = 0.55,
+  reasoning\intent.py:406:                raw_text   = text,
+  reasoning\intent.py:407:            )
+  reasoning\intent.py:408:
+  reasoning\intent.py:409:        best_cat   = max(scores, key=lambda c: scores[c])
+  reasoning\intent.py:473:
+  reasoning\intent.py:474:        prompt = (
+  reasoning\intent.py:475:            f"Classify the following JARVIS voice command into exactly one category.\n"
+  reasoning\intent.py:476:            f"Available categories: {', '.join(categories)}\n\n"
+  reasoning\intent.py:477:            f"Command: {text}\n\n"
+> reasoning\intent.py:478:            f"Recent conversation:\n{history_lines}\n\n"
+  reasoning\intent.py:479:            f"{hint_line}\n\n"
+  reasoning\intent.py:480:            f"Return JSON only — no explanation:\n"
+  reasoning\intent.py:481:            f'{{"intent":"CATEGORY","confidence":0.0,'
+  reasoning\intent.py:482:            f'"entities":{{}},"sub_intents":[],'
+  reasoning\intent.py:483:            f'"requires_clarification":false,"clarification_prompt":null}}'
+  reasoning\intent.py:524:        except Exception as exc:
+  reasoning\intent.py:525:            logger.warning(f"IntentClassifier LLM fallback failed: {exc}")
+  reasoning\intent.py:526:            if hint:
+  reasoning\intent.py:527:                return hint
+  reasoning\intent.py:528:            return IntentResult(
+> reasoning\intent.py:529:                intent     = IntentCategory.CONVERSATION,
+  reasoning\intent.py:530:                confidence = 0.50,
+  reasoning\intent.py:531:                raw_text   = text,
+  reasoning\intent.py:532:            )
+  reasoning\intent.py:533:
+  reasoning\intent.py:534:    # ── Clarification detection ───────────────────────────────────────────────
+  reasoning\intent.py:548:                f"I'm not entirely sure what you mean, sir. "
+  reasoning\intent.py:549:                f"Could you clarify: \"{text[:80]}\"?"
+  reasoning\intent.py:550:            )
+  reasoning\intent.py:551:            return result
+  reasoning\intent.py:552:
+> reasoning\intent.py:553:        # Unresolved pronouns with no conversation history to resolve them
+  reasoning\intent.py:554:        if _PRONOUNS.search(text) and not context.recent_turns:
+  reasoning\intent.py:555:            result.requires_clarification = True
+  reasoning\intent.py:556:            result.clarification_prompt   = (
+  reasoning\intent.py:557:                "Could you be more specific? "
+  reasoning\intent.py:558:                "I'm not sure what you're referring to, sir."
+  reasoning\planner.py:24:class PlanStrategy(str, Enum):
+  reasoning\planner.py:25:    DIRECT_TOOL  = "DIRECT_TOOL"
+  reasoning\planner.py:26:    LLM_GUIDED   = "LLM_GUIDED"
+  reasoning\planner.py:27:    TOOL_CHAIN   = "TOOL_CHAIN"
+  reasoning\planner.py:28:    MIXED        = "MIXED"
+> reasoning\planner.py:29:    CONVERSATION = "CONVERSATION"
+  reasoning\planner.py:30:
+  reasoning\planner.py:31:
+  reasoning\planner.py:32:class StepType(str, Enum):
+  reasoning\planner.py:33:    LLM_CALL     = "LLM_CALL"
+  reasoning\planner.py:34:    TOOL_CALL    = "TOOL_CALL"
+  reasoning\planner.py:349:            steps = browser_helper.synthesize_browser_mission(intent, context)
+  reasoning\planner.py:350:            strategy = PlanStrategy.TOOL_CHAIN
+  reasoning\planner.py:351:        elif comm_helper.is_communication_intent(intent):
+  reasoning\planner.py:352:            steps = comm_helper.synthesize_communication_mission(intent, context)
+  reasoning\planner.py:353:            strategy = PlanStrategy.TOOL_CHAIN
+> reasoning\planner.py:354:        elif strategy == PlanStrategy.CONVERSATION:
+> reasoning\planner.py:355:            steps = self._build_conversation(intent, retries)
+  reasoning\planner.py:356:
+  reasoning\planner.py:357:        elif strategy == PlanStrategy.DIRECT_TOOL:
+  reasoning\planner.py:358:            steps = self._build_direct_tool(intent, context, retries)
+  reasoning\planner.py:359:
+  reasoning\planner.py:360:        elif strategy == PlanStrategy.LLM_GUIDED:
+  reasoning\planner.py:365:
+  reasoning\planner.py:366:        elif strategy == PlanStrategy.MIXED:
+  reasoning\planner.py:367:            steps = self._build_mixed(intent, context, retries)
+  reasoning\planner.py:368:
+  reasoning\planner.py:369:        else:
+> reasoning\planner.py:370:            steps = self._build_conversation(intent, retries)
+  reasoning\planner.py:371:
+  reasoning\planner.py:372:        # Scheduling hook — set for SCHEDULING intents
+  reasoning\planner.py:373:        scheduled_at: Optional[datetime] = None
+  reasoning\planner.py:374:        if intent.intent == IntentCategory.SCHEDULING:
+  reasoning\planner.py:375:            scheduled_at = _parse_scheduled_at(intent.entities)
+  reasoning\planner.py:541:                plan_version            = curr_ver + 1,
+  reasoning\planner.py:542:            )
+  reasoning\planner.py:543:            
+  reasoning\planner.py:544:        return mission
+  reasoning\planner.py:545:
+> reasoning\planner.py:546:    def _build_conversation(
+  reasoning\planner.py:547:        self,
+  reasoning\planner.py:548:        intent:  "IntentResult",
+  reasoning\planner.py:549:        retries: int,
+  reasoning\planner.py:550:    ) -> List[PlanStep]:
+  reasoning\planner.py:551:        return [
+  reasoning\planner.py:566:        retries: int,
+  reasoning\planner.py:567:    ) -> List[PlanStep]:
+  reasoning\planner.py:568:        tool_name, tool_args = _resolve_tool(intent, context)
+  reasoning\planner.py:569:
+  reasoning\planner.py:570:        if tool_name is None:
+> reasoning\planner.py:571:            return self._build_conversation(intent, retries)
+  reasoning\planner.py:572:
+  reasoning\planner.py:573:        return [
+  reasoning\planner.py:574:            PlanStep(
+  reasoning\planner.py:575:                step_id     = _sid(),
+  reasoning\planner.py:576:                step_type   = StepType.TOOL_CALL,
+  reasoning\policy.py:62:        from jarvis.reasoning import IntentCategory, PlanStrategy
+  reasoning\policy.py:63:
+  reasoning\policy.py:64:        category   = intent.intent
+  reasoning\policy.py:65:        confidence = intent.confidence
+  reasoning\policy.py:66:
+> reasoning\policy.py:67:        if category == IntentCategory.CONVERSATION:
+> reasoning\policy.py:68:            return PlanStrategy.CONVERSATION
+  reasoning\policy.py:69:
+  reasoning\policy.py:70:        if category == IntentCategory.SYSTEM_CONTROL:
+  reasoning\policy.py:71:            return (
+  reasoning\policy.py:72:                PlanStrategy.DIRECT_TOOL
+  reasoning\policy.py:73:                if confidence >= self._cfg.tool_direct_confidence_threshold
+  reasoning\policy.py:113:
+  reasoning\policy.py:114:        strategy = self.select_strategy(intent)
+  reasoning\policy.py:115:        return strategy in (
+  reasoning\policy.py:116:            PlanStrategy.LLM_GUIDED,
+  reasoning\policy.py:117:            PlanStrategy.MIXED,
+> reasoning\policy.py:118:            PlanStrategy.CONVERSATION,
+  reasoning\policy.py:119:        )
+  reasoning\policy.py:120:
+  reasoning\policy.py:121:    # ── Confirmation requirement ──────────────────────────────────────────────
+  reasoning\policy.py:122:
+  reasoning\policy.py:123:    def requires_confirmation(
+  reasoning\policy.py:146:
+  reasoning\policy.py:147:    def max_retries(self, intent: "IntentResult") -> int:
+  reasoning\policy.py:148:        from jarvis.reasoning import IntentCategory
+  reasoning\policy.py:149:
+  reasoning\policy.py:150:        if intent.intent in (
+> reasoning\policy.py:151:            IntentCategory.REASONING, IntentCategory.CONVERSATION,
+  reasoning\policy.py:152:            IntentCategory.CODING, IntentCategory.CYBERSECURITY,
+  reasoning\policy.py:153:        ):
+  reasoning\policy.py:154:            return self._cfg.llm_max_retries
+  reasoning\policy.py:155:
+  reasoning\policy.py:156:        if intent.intent in (
+  reasoning\turn_classifier.py:10:from dataclasses import dataclass
+  reasoning\turn_classifier.py:11:from enum import Enum
+  reasoning\turn_classifier.py:12:from typing import TYPE_CHECKING, Optional
+  reasoning\turn_classifier.py:13:
+  reasoning\turn_classifier.py:14:if TYPE_CHECKING:
+> reasoning\turn_classifier.py:15:    from jarvis.agent.turn_state import ConversationTurnState
+  reasoning\turn_classifier.py:16:
+  reasoning\turn_classifier.py:17:
+  reasoning\turn_classifier.py:18:class TurnClassification(str, Enum):
+  reasoning\turn_classifier.py:19:    NEW_DIRECTIVE = "NEW_DIRECTIVE"
+  reasoning\turn_classifier.py:20:    INFORMATIONAL_QUERY = "INFORMATIONAL_QUERY"
+  reasoning\turn_classifier.py:71:        self.follow_up_dwell_s = follow_up_dwell_s
+  reasoning\turn_classifier.py:72:
+  reasoning\turn_classifier.py:73:    def classify(
+  reasoning\turn_classifier.py:74:        self,
+  reasoning\turn_classifier.py:75:        text: str,
+> reasoning\turn_classifier.py:76:        turn_state: Optional[ConversationTurnState] = None,
+  reasoning\turn_classifier.py:77:        dwell_s: Optional[float] = None,
+  reasoning\turn_classifier.py:78:    ) -> TurnClassificationResult:
+  reasoning\turn_classifier.py:79:        raw_text = (text or "").strip()
+  reasoning\turn_classifier.py:80:        eff_dwell = dwell_s if dwell_s is not None else self.follow_up_dwell_s
+  reasoning\turn_classifier.py:81:
+  reasoning\__init__.py:235:        if self._synthesizer:
+  reasoning\__init__.py:236:            try:
+  reasoning\__init__.py:237:                fused_ctx = await self._synthesizer.synthesize(text, 
+memory_context=context)
+  reasoning\__init__.py:238:                if fused_ctx and fused_ctx.requires_clarification:
+  reasoning\__init__.py:239:                    return ReasoningResult(
+> reasoning\__init__.py:240:                        intent                 = 
+IntentResult(intent=IntentCategory.CONVERSATION, raw_text=text, confidence=0.3),
+  reasoning\__init__.py:241:                        requires_clarification = True,
+  reasoning\__init__.py:242:                        clarification_prompt   = fused_ctx.clarification_prompt,
+  reasoning\__init__.py:243:                        response               = fused_ctx.clarification_prompt or "Could 
+you clarify that, sir?",
+  reasoning\__init__.py:244:                        total_duration_s       = time.monotonic() - t0,
+  reasoning\__init__.py:245:                        fused_context          = fused_ctx,
+
+

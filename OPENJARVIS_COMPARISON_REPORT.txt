@@ -1,0 +1,129 @@
+================================================================================
+OPENJARVIS (open-jarvis/OpenJarvis) DETAILED REPORT & COMPARISON WITH JARVIS
+================================================================================
+
+NOTE ON SOURCE ACCESS:
+- `git clone` of open-jarvis/OpenJarvis is blocked in this environment by TLS
+  (`schannel: SEC_E_UNTRUSTED_ROOT`).
+- `morluto/rea` (`rea-agents` MCP) is not installed; moreover, OpenJarvis is an
+  open-source Python/Rust/TypeScript repository rather than a closed binary.
+- OpenJarvis details below are grounded in its public GitHub documentation and
+  repository structure; JARVIS details are grounded in direct inspection of this
+  workspace.
+
+--------------------------------------------------------------------------------
+1. OPENJARVIS ARCHITECTURE & MODULES (src/openjarvis/)
+--------------------------------------------------------------------------------
+OpenJarvis is a local-first personal AI framework structured around 5 core
+primitives, plus a Rust native extension (`rust/crates/openjarvis-python` via
+Maturin) and a Tauri + React/TypeScript desktop app (`frontend/src-tauri/`):
+
+  1.1 Intelligence (`src/openjarvis/intelligence/`)
+      - Model catalog (`BUILTIN_MODELS`) tracking parameter sizes, VRAM
+        footprints, and context windows.
+      - `IntelligenceConfig` for model selection and resource bounds.
+
+  1.2 Engines (`src/openjarvis/engines/`)
+      - Unified `InferenceEngine` ABC with automatic hardware probing and
+        cloud fallbacks.
+      - Local engines: Ollama, vLLM, SGLang, llama.cpp.
+      - Cloud engines: OpenAI, Anthropic, Google Gemini, OpenRouter.
+
+  1.3 Agents (`src/openjarvis/agents/`)
+      - `BaseAgent`, `ToolUsingAgent`, ReAct Orchestrator, Deep Research,
+        CodeAct (Python code generation/execution), and continuous background
+        Monitors / Operatives.
+
+  1.4 Tools & Memory (`src/openjarvis/tools/`, `memory/`)
+      - Built-in tools: web search, web browsing, file I/O, calculator, code
+        interpreter, shell access.
+      - External extensibility: Model Context Protocol (MCP) servers and
+        `agentskills.io` skills catalog.
+      - Persistent local semantic memory (`jarvis memory index`, `jarvis memory
+        search`) for long-term retrieval without bloating context windows.
+
+  1.5 Learning (`src/openjarvis/learning/`)
+      - Collects local execution traces to optimize routing for latency, FLOPs,
+        energy consumption, and dollar cost.
+
+  1.6 Security & Connectors (`security/`, `connectors/`)
+      - PII and secret scanning guardrails.
+      - OAuth-scoped external connectors.
+
+  1.7 Packaging (`pyproject.toml`)
+      - Hatchling + `uv` dependency management, with optional extras (`desktop`,
+        `speech`, cloud providers).
+
+--------------------------------------------------------------------------------
+2. OPENJARVIS VOICE MODELS, AUDIO PIPELINE & NETWORKING
+--------------------------------------------------------------------------------
+  2.1 Voice & Audio Pipeline (`speech/` / `voice_io.py`, `jarvis chat --voice`)
+      - Audio I/O: `sounddevice` for local microphone capture and playback.
+      - Wake Word & VAD: `openWakeWord` and `webrtcvad` for frame-by-frame
+        streaming detection and always-listening mode.
+      - Speaker Verification (discussed/experimental): WeSpeaker ResNet34 via
+        `sherpa-onnx` to filter background TV/side conversations.
+
+  2.2 Speech-to-Text (STT) Models
+      - Whisper-based local STT: `faster-whisper` and `whisper.cpp` for offline
+        transcription, with hotword/vocabulary hint support.
+
+  2.3 Text-to-Speech (TTS) Registry
+      - Pluggable TTS registry supporting:
+        * Piper (lightweight local CPU-based Jarvis voice clone; common default)
+        * Kokoro (local low-latency)
+        * OpenAI TTS, Cartesia, ElevenLabs, Edge TTS (cloud/neural options)
+
+  2.4 Networking & Channels (`channels/`)
+      - Standardized `BaseChannel` interface: `VoiceChannel`, Telegram, Discord,
+        Slack, WhatsApp (Baileys, with opt-in voice note -> STT -> agent).
+      - Desktop UI: Tauri + React/TypeScript mirroring the browser UI with
+        hardware/energy telemetry.
+
+--------------------------------------------------------------------------------
+3. COMPARISON: OPENJARVIS VS. OUR JARVIS PROJECT
+--------------------------------------------------------------------------------
+  Feature / Layer       | OpenJarvis                  | Our JARVIS
+  ----------------------+-----------------------------+-------------------------
+  Primary Focus         | Local-first AI & resource   | Full-duplex voice,
+                        | optimization (FLOPs/energy) | Windows UIA, mobile/PC
+  ----------------------+-----------------------------+-------------------------
+  Packaging             | pyproject.toml (Hatch + uv) | Split requirements-*.txt
+                        | + Rust (maturin)            | (agent, api, voice)
+  ----------------------+-----------------------------+-------------------------
+  LLM / Inference       | Local-first (Ollama, vLLM,  | Cloud-first (AIRouter +
+                        | SGLang, llama.cpp) + cloud  | GeminiProvider; Groq/
+                        |                             | Mistral configs)
+  ----------------------+-----------------------------+-------------------------
+  Voice Stack           | Optional `speech` extra:    | Core `voice/` package:
+                        | openWakeWord, webrtcvad,    | pvporcupine, openwakeword,
+                        | faster-whisper/whisper.cpp, | silero-vad, webrtcvad,
+                        | Piper/Kokoro/ElevenLabs     | faster-whisper, groq,
+                        |                             | edge-tts, elevenlabs
+  ----------------------+-----------------------------+-------------------------
+  Desktop / OS Control  | Shell, file I/O, code       | Deep Windows-native UIA,
+                        | interpreter, MCP            | Win32, SendInput, focus,
+                        |                             | window/display managers
+  ----------------------+-----------------------------+-------------------------
+  Memory                | Local semantic indexing     | Working/short/episodic +
+                        |                             | ChromaDB + Gemini embed
+  ----------------------+-----------------------------+-------------------------
+  Mobile / Remote       | Chat channels (Telegram,    | Native Android app +
+                        | Discord, Slack, WhatsApp)   | Ed25519 SAS pairing +
+                        |                             | TailscaleTransport
+  ----------------------+-----------------------------+-------------------------
+  Desktop UI            | Tauri + React/TypeScript    | Tauri + Vite HUD (`ui/`)
+
+--------------------------------------------------------------------------------
+4. WHY OUR JARVIS HAS VOICE ISSUES (OBSERVED IN THIS WORKSPACE)
+--------------------------------------------------------------------------------
+  1. Dependency installation failure: `requirements-voice.txt` includes `scipy`,
+     which stalled building from source on MSYS2 Python 3.13.11, leaving
+     `numpy`, `sounddevice`, `soundfile`, `openwakeword`, `webrtcvad`,
+     `silero-vad`, `faster-whisper`, and `edge-tts` uninstalled in `.venv`.
+  2. All 12 `voice.*` modules fail to import (`ModuleNotFoundError: No module
+     named 'numpy'` at `voice/pipeline.py:26`).
+  3. Heavy runtime prerequisites: `silero-vad` and `faster-whisper` require
+     `torch`/`torchaudio` (commented out in `requirements-voice.txt` for manual
+     install), and `pydub` requires `ffmpeg` on PATH.
+================================================================================

@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JARVIS Core</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #000; overflow: hidden; }
+canvas { position: fixed; top: 0; left: 0; display: block; }
+
+#label {
+  position: fixed; top: 24px; width: 100%; text-align: center;
+  color: rgba(255, 168, 0, 0.75);
+  font: 11px/1 'Courier New', monospace;
+  letter-spacing: 5px; text-transform: uppercase;
+  z-index: 10; pointer-events: none;
+  text-shadow: 0 0 14px rgba(255,140,0,0.55);
+}
+
+#controls {
+  position: fixed; bottom: 28px; left: 50%;
+  transform: translateX(-50%);
+  display: flex; gap: 10px; z-index: 10;
+}
+
+.btn {
+  padding: 9px 22px;
+  border: 1px solid rgba(255,140,0,0.35);
+  background: rgba(0,0,0,0.6);
+  color: rgba(255,140,0,0.6);
+  font: 10px/1 'Courier New', monospace;
+  letter-spacing: 2px; cursor: pointer;
+  text-transform: uppercase; transition: all 0.25s;
+}
+.btn:hover {
+  border-color: rgba(255,160,0,0.7);
+  color: rgba(255,180,0,0.9);
+  background: rgba(255,120,0,0.08);
+}
+.btn.active {
+  background: rgba(255,140,0,0.14);
+  border-color: rgba(255,190,0,0.8);
+  color: #ffb800;
+  box-shadow: 0 0 10px rgba(255,150,0,0.3);
+}
+</style>
+</head>
+<body>
+
+<div id="label">JARVIS  //  STANDBY</div>
+<div id="controls">
+  <button class="btn active" onclick="setState('idle')">STANDBY</button>
+  <button class="btn" onclick="setState('listening')">LISTENING</button>
+  <button class="btn" onclick="setState('speaking')">SPEAKING</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+'use strict';
+// ═══════════════════════════════════════════════════════════════════
+//  JARVIS CORE  —  Three.js particle sphere
+//  3 States: idle (standby) | listening | speaking (audio-reactive)
+//
+//  External API  →  call from your Python / Electron backend:
+//    window.JARVIS.setState('idle' | 'listening' | 'speaking')
+//    window.JARVIS.setAmplitude(0.0 – 1.0)   ← real audio amp
+// ═══════════════════════════════════════════════════════════════════
+
+// ── Renderer ──────────────────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.z = 7;
+
+// ── State ──────────────────────────────────────────────────────────
+let STATE = 'idle';
+let amp   = 0;       // 0–1  current audio amplitude
+let time  = 0;
+let simT  = 0;       // sim audio clock
+
+const LABELS = {
+  idle:      'JARVIS  //  STANDBY',
+  listening: 'JARVIS  //  LISTENING',
+  speaking:  'JARVIS  //  SPEAKING'
+};
+const STATE_LIST = ['idle', 'listening', 'speaking'];
+
+function setState(s) {
+  STATE = s;
+  document.getElementById('label').textContent = LABELS[s] || s.toUpperCase();
+  document.querySelectorAll('.btn').forEach((b, i) =>
+    b.classList.toggle('active', STATE_LIST[i] === s));
+}
+
+// ── Cheap layered noise ────────────────────────────────────────────
+function sn(x, y, z, t) {
+  return (
+    Math.sin(x * 2.3 + t) * Math.cos(y * 1.9 + t * 1.2) * Math.sin(z * 2.5 + t * 0.8) +
+    Math.sin(x * 4.7 + t * 1.6) * Math.cos(y * 3.8 + t * 0.7)
+  ) * 0.5;
+}
+
+// ── Particle Sphere ────────────────────────────────────────────────
+const N       = 3500;
+const phiA    = new Float32Array(N);
+const thetaA  = new Float32Array(N);
+const baseR   = new Float32Array(N);
+const phaseA  = new Float32Array(N);
+const posData = new Float32Array(N * 3);
+const colData = new Float32Array(N * 3);
+
+for (let i = 0; i < N; i++) {
+  // Fibonacci sphere — evenly distributed points
+  phiA[i]   = Math.acos(-1 + (2 * i) / N);
+  thetaA[i] = Math.sqrt(N * Math.PI) * phiA[i];
+  baseR[i]  = 1.95 + Math.random() * 0.35;
+  phaseA[i] = Math.random() * Math.PI * 2;
+
+  const ph = phiA[i], th = thetaA[i], r = baseR[i];
+  posData[i*3]   = Math.sin(ph) * Math.cos(th) * r;
+  posData[i*3+1] = Math.sin(ph) * Math.sin(th) * r;
+  posData[i*3+2] = Math.cos(ph) * r;
+
+  // Gold → deep-orange colour spread
+  colData[i*3]   = 1.0;
+  colData[i*3+1] = 0.28 + Math.random() * 0.42;
+  colData[i*3+2] = Math.random() * 0.04;
+}
+
+const sGeo = new THREE.BufferGeometry();
+sGeo.setAttribute('position', new THREE.BufferAttribute(posData, 3));
+sGeo.setAttribute('color',    new THREE.BufferAttribute(colData, 3));
+
+const sMat = new THREE.PointsMaterial({
+  size: 0.030,
+  vertexColors: true,
+  blending: THREE.AdditiveBlending,
+  transparent: true,
+  opacity: 0.88,
+  depthWrite: false,
+  sizeAttenuation: true
+});
+
+const sphereMesh = new THREE.Points(sGeo, sMat);
+scene.add(sphereMesh);
+
+// ── Orbital Rings ──────────────────────────────────────────────────
+function makeRing(radius, tiltX, tiltZ, color) {
+  const pts = 220;
+  const arr = new Float32Array(pts * 3);
+  for (let i = 0; i < pts; i++) {
+    const a = (i / pts) * Math.PI * 2;
+    arr[i*3]   = Math.cos(a) * radius;
+    arr[i*3+1] = 0;
+    arr[i*3+2] = Math.sin(a) * radius;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+  const mat = new THREE.LineBasicMaterial({
+    color, transparent: true, opacity: 0.55,
+    blending: THREE.AdditiveBlending
+  });
+  const ring = new THREE.LineLoop(geo, mat);
+  ring.rotation.x = tiltX;
+  ring.rotation.z = tiltZ;
+  return ring;
+}
+
+const rGroup = new THREE.Group();
+const rings = [
+  makeRing(2.15, Math.PI / 2,           0,          0xff9900),
+  makeRing(2.38, Math.PI / 3,  Math.PI / 5,         0xffaa00),
+  makeRing(1.98, Math.PI / 7, -Math.PI / 4,         0xff7700),
+  makeRing(2.55, Math.PI / 4,  Math.PI / 9,         0xffcc00),
+];
+rings.forEach(r => rGroup.add(r));
+scene.add(rGroup);
+
+// ── Energy Tendrils ────────────────────────────────────────────────
+const T     = 220;
+const tData = new Float32Array(T * 6);
+for (let i = 0; i < T; i++) {
+  const ph = Math.acos(Math.random() * 2 - 1);
+  const th = Math.random() * Math.PI * 2;
+  const nx = Math.sin(ph) * Math.cos(th);
+  const ny = Math.sin(ph) * Math.sin(th);
+  const nz = Math.cos(ph);
+  const r1 = 1.4 + Math.random() * 0.5;
+  const r2 = r1  + 0.4 + Math.random() * 0.9;
+  tData[i*6]   = nx*r1; tData[i*6+1] = ny*r1; tData[i*6+2] = nz*r1;
+  tData[i*6+3] = nx*r2; tData[i*6+4] = ny*r2; tData[i*6+5] = nz*r2;
+}
+const tGeo = new THREE.BufferGeometry();
+tGeo.setAttribute('position', new THREE.BufferAttribute(tData, 3));
+const tMat = new THREE.LineBasicMaterial({
+  color: 0xff9900, transparent: true, opacity: 0.28,
+  blending: THREE.AdditiveBlending
+});
+scene.add(new THREE.LineSegments(tGeo, tMat));
+
+// ── Core + Haze Glow ───────────────────────────────────────────────
+const coreMat = new THREE.MeshBasicMaterial({
+  color: 0xffffaa, transparent: true, opacity: 0.85,
+  blending: THREE.AdditiveBlending
+});
+const coreMesh = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), coreMat);
+scene.add(coreMesh);
+
+const hazeMat = new THREE.MeshBasicMaterial({
+  color: 0xff8800, transparent: true, opacity: 0.18,
+  blending: THREE.AdditiveBlending
+});
+const hazeMesh = new THREE.Mesh(new THREE.SphereGeometry(0.85, 10, 10), hazeMat);
+scene.add(hazeMesh);
+
+// ── Simulated Audio (demo only — replace with real amp in prod) ────
+function simAmp() {
+  simT += 0.042;
+  return Math.min(1,
+    0.22 + 0.16 * Math.sin(simT * 1.7) +
+    0.38 * Math.abs(Math.sin(simT * 8.8)) * (0.4 + 0.6 * Math.random()) +
+    (Math.random() > 0.97 ? 0.55 * Math.random() : 0)
+  );
+}
+
+// ── Animation Loop ─────────────────────────────────────────────────
+const pAttr = sGeo.getAttribute('position');
+
+function tick() {
+  requestAnimationFrame(tick);
+  time += 0.016;
+
+  // Amplitude
+  amp = STATE === 'speaking' ? simAmp() : amp * 0.87;
+
+  // ── Ring speeds
+  const rs = STATE === 'idle' ? 1 : STATE === 'listening' ? 3.2 : 2.0;
+  rGroup.rotation.y  += 0.004 * rs;
+  rings[0].rotation.y += (0.009 + amp * 0.030) * rs;
+  rings[1].rotation.z += (0.007 + amp * 0.025) * rs;
+  rings[2].rotation.x += (0.008 + amp * 0.028) * rs;
+  rings[3].rotation.y -= (0.006 + amp * 0.022) * rs;
+
+  // ── Sphere base rotation
+  const rot = STATE === 'idle' ? 0.0025 : STATE === 'listening' ? 0.011 : 0.007;
+  sphereMesh.rotation.y += rot;
+  sphereMesh.rotation.x += rot * 0.32;
+
+  // ── Per-particle distortion (core of the effect)
+  for (let i = 0; i < N; i++) {
+    const ph = phiA[i], th = thetaA[i], br = baseR[i], pa = phaseA[i];
+    const nx = Math.sin(ph) * Math.cos(th);
+    const ny = Math.sin(ph) * Math.sin(th);
+    const nz = Math.cos(ph);
+    let r;
+
+    if (STATE === 'idle') {
+      // Gentle undulation — barely moving
+      r = br * (1 + 0.022 * Math.sin(time * 0.75 + pa));
+
+    } else if (STATE === 'listening') {
+      // Breathing pulse — sphere expands + contracts rhythmically
+      r = br * (1 + 0.10 * Math.sin(time * 3.3) + 0.038 * Math.sin(time * 6.8 + pa));
+
+    } else {
+      // SPEAKING — noise-displaced surface driven by audio amplitude
+      // This is the Ultron orb shaking effect
+      const distort = sn(nx, ny, nz, time * 1.9) * amp * 0.72;
+      r = br + distort + 0.035 * Math.sin(time * 4.8 + pa * 2);
+    }
+
+    pAttr.setXYZ(i, nx * r, ny * r, nz * r);
+  }
+  pAttr.needsUpdate = true;
+
+  // ── Core glow scale
+  const cs = STATE === 'idle'      ? 1 + 0.04 * Math.sin(time * 1.8) :
+             STATE === 'listening' ? 1 + 0.28 * Math.sin(time * 3.4) :
+                                     1 + amp * 1.9;
+  coreMesh.scale.setScalar(cs);
+  coreMat.opacity = STATE === 'idle'      ? 0.55 :
+                    STATE === 'listening' ? 0.6 + 0.2 * Math.sin(time * 3.4) :
+                                           0.45 + amp * 0.55;
+
+  // ── Haze
+  hazeMesh.scale.setScalar(1 + amp * 0.55);
+  hazeMat.opacity = STATE === 'idle'      ? 0.13 :
+                    STATE === 'listening' ? 0.18 + 0.07 * Math.sin(time * 3) :
+                                           0.10 + amp * 0.40;
+
+  // ── Tendrils
+  tMat.opacity = STATE === 'idle'      ? 0.22 :
+                 STATE === 'listening' ? 0.38 + 0.10 * Math.sin(time * 3) :
+                                        0.18 + amp * 0.72;
+
+  // ── Ring opacity
+  rings.forEach(r =>
+    r.material.opacity = STATE === 'idle'      ? 0.45 :
+                         STATE === 'listening' ? 0.58 :
+                                                0.38 + amp * 0.45);
+
+  // ── Particle dot size
+  sMat.size = STATE === 'idle'      ? 0.028 :
+              STATE === 'listening' ? 0.036 :
+                                      0.026 + amp * 0.022;
+
+  // ── Camera micro-drift (adds depth feel)
+  camera.position.y = Math.sin(time * 0.22) * 0.07;
+
+  renderer.render(scene, camera);
+}
+
+// ── Public API ─────────────────────────────────────────────────────
+// Call these from Python (PyWebView) or Electron JS bridge:
+//
+//   window.JARVIS.setState('idle')        ← JARVIS idle / standby
+//   window.JARVIS.setState('listening')   ← mic is open, waiting
+//   window.JARVIS.setState('speaking')    ← TTS playing
+//   window.JARVIS.setAmplitude(0.75)      ← push real audio amp (0–1)
+//
+// PyWebView example:
+//   webview.windows[0].evaluate_js("window.JARVIS.setState('speaking')")
+//
+// Real audio amplitude (Web Audio API):
+//   const analyser = ctx.createAnalyser();
+//   ttsSource.connect(analyser);
+//   // in RAF loop: analyser.getByteTimeDomainData(buf)
+//   //              → normalise → JARVIS.setAmplitude(val)
+
+window.JARVIS = {
+  setState,
+  setAmplitude: v => { amp = Math.max(0, Math.min(1, +v || 0)); }
+};
+
+// ── Resize ──────────────────────────────────────────────────────────
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+tick();
+</script>
+</body>
+</html>

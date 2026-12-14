@@ -1,0 +1,24 @@
+# JARVIS Environment Notes (Python 3.14)
+
+- **Python version:** `Python 3.14.0` (`C:\Users\Harsh\Documents\VS Code\JARVIS\.venv\Scripts\python.exe`)
+- **pip version:** `pip 26.3.1`
+- **Undeclared top-level packages installed (not in `requirements-*.txt`):**
+  - `chromadb==1.5.9`
+  - `pyttsx3==2.99`
+  - `pytest==9.2.0`
+  - `pytest-asyncio==1.5.0`
+  - `pytest-timeout==2.4.0`
+  - `nvidia-cublas-cu12==12.9.2.10`
+  - `nvidia-cudnn-cu12==9.29.0.40`
+- **Substitutions:**
+  - `webrtcvad` -> `webrtcvad-wheels>=2.0.14` (`2.0.14.post1`, no `cp314` wheel for `webrtcvad`)
+- **Voice input device:**
+  - `JARVIS_INPUT_DEVICE_NAME` defaults to `"auto"` (WASAPI default input device, preferring DirectSound).
+- **Models downloaded outside pip:**
+  - `hey_jarvis_v0.1.onnx` (`openwakeword`, via `openwakeword.utils.download_models(['hey_jarvis'])`)
+- **Environment variables used for offline testing:**
+  - `HF_HUB_OFFLINE=1`
+  - `TRANSFORMERS_OFFLINE=1`
+- **Test baseline (2026-12-12):**
+  - `276 passed, 9 skipped, 14 warnings` (`EXIT=0` after voice commit)
+  - Live provider tests are opt-in: set `JARVIS_LIVE_TESTS=1`.

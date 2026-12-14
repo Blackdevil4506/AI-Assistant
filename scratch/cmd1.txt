@@ -1,0 +1,160 @@
+﻿        self._ctx.transcript = text
+        transcript_ts = getattr(result, "timestamp", None) or time.monotonic()
+        logger.info(f"Transcript: '{text}'  [{result.engine}, {result.duration:.2f}s]")
+        await self._bus.emit("pipeline.transcript", text=text, engine=result.engine)
+        await self._do_thinking(text, transcript_ts=transcript_ts)
+
+    # â”€â”€ Thinking (agent handoff) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    async def _do_thinking(self, transcript: str, transcript_ts: Optional[float] = None) -> None:
+        self._ctx.transition(PipelineState.THINKING)
+        await self._emit_state()
+
+        if self._response_handler is None:
+            response = f"Understood. You said: {transcript}. No agent is connected yet."
+            await self._do_speak(response)
+            return
+
+        # Check if connected agent supports streaming handle_stream
+        agent = getattr(self._response_handler, "__self__", None)
+        if agent is not None and hasattr(agent, "handle_stream"):
+            try:
+                await self._do_streaming_thinking(agent, transcript, transcript_ts=transcript_ts)
+                return
+            except Exception as exc:
+                logger.error(f"Streaming thinking error, falling back to unary: {exc}", exc_info=True)
+
+        try:
+            response = await self._response_handler(transcript)
+        except Exception as exc:
+            logger.error(f"Agent handler error: {exc}", exc_info=True)
+            await self._recover(str(exc))
+            return
+
+        if response and response.strip():
+            logger.info(f"[reply] {response.strip()[:200]}")
+            await self._do_speak(response)
+        else:
+            self._enter_follow_up_or_idle()
+
+    async def _do_streaming_thinking(
+        self, agent: Any, transcript: str, transcript_ts: Optional[float] = None
+    ) -> None:
+        """Full-duplex pipelined execution connecting CognitiveStreamSession -> SynthesisWorkerPool -> InterruptiblePlayback."""
+        from jarvis.voice.synthesis_pool import SynthesisWorkerPool
+        from jarvis.agent.cognitive_stream import StreamEventType
+
+        # Phase 10.2.32: Snapshot turn generation so the post-playback block can
+        # detect if a barge-in has superseded this streaming session.
+        _stream_turn_gen = self._turn_generation
+
+        session = await agent.handle_stream(transcript, transcript_ts=transcript_ts)
+        self._active_cognitive_stream = session
+
+        # Adaptive vocal delivery parameters
+        synth_rate = None
+        synth_pitch = None
+        synth_volume = None
+        try:
+            from jarvis.runtime.launcher import get_service
+            proactivity = get_service("proactivity")
+            if proactivity:
+                if getattr(proactivity, "is_whisper_mode", False) or getattr(proactivity, "is_quiet_mode", False):
+                    synth_rate = "-10%"
+                    synth_pitch = "-10Hz"
+                    synth_volume = "-40%"
+        except Exception:
+            pass
+
+        pool = SynthesisWorkerPool(
+            tts_engine=self._tts,
+            rate=synth_rate,
+            pitch=synth_pitch,
+            volume=synth_volume,
+        )
+        self._active_synth_pool = pool
+
+        async def _feed_sentences_to_pool():
+            try:
+                async for event in session:
+                    if pool.is_cancelled:
+                        break
+                    if event.event_type in (
+                        StreamEventType.ACKNOWLEDGMENT,
+                        StreamEventType.SENTENCE,
+                        StreamEventType.MILESTONE,
+                    ):
+                        if event.text and event.text.strip():
+                            await pool.submit_sentence(event.text.strip())
+            finally:
+                await pool.finish_input()
+
+        feeder_task = asyncio.create_task(_feed_sentences_to_pool(), name=f"TTS-Feeder-{session.session_id}")
+        self._active_feeder_task = feeder_task
+
+        def _on_first_audio_frame(pcm_ts: float):
+            # Transition to SPEAKING state when audio actually reaches the output device
+            if self._ctx.state != PipelineState.SPEAKING:
+                self._ctx.transition(PipelineState.SPEAKING)
+                if self._loop and self._loop.is_running():
+                    self._loop.create_task(self._emit_state())
+            if hasattr(session, "record_first_audio_frame"):
+                try:
+                    session.record_first_audio_frame(pcm_ts)
+                except Exception:
+                    pass
+
+        completed_normally = False
+        try:
+            if self._tts:
+                self._tts._is_speaking = True
+            # Single open PortAudio stream across contiguous sentence chunks
+            completed_normally = await self._playback.play_stream_chunks(
+                pool.stream_audio_chunks(),
+                on_first_frame=_on_first_audio_frame,
+            )
+        except Exception as exc:
+            logger.error(f"[VoicePipeline] Streaming playback error: {exc}", exc_info=True)
+        finally:
+            if self._tts:
+                self._tts._is_speaking = False
+            self._active_synth_pool = None
+            self._active_cognitive_stream = None
+            self._active_feeder_task = None
+            pool.cancel()
+            feeder_task.cancel()
+            try:
+                await feeder_task
+            except asyncio.CancelledError:
+                pass
+            await pool.stop()
+
+        if completed_normally:
+            self._enter_follow_up_or_idle(expected_turn_gen=_stream_turn_gen)
+        else:
+            if self._ctx.state in (PipelineState.SPEAKING, PipelineState.THINKING):
+                self._enter_follow_up_or_idle(expected_turn_gen=_stream_turn_gen)
+
+    # â”€â”€ TTS playback & Adaptive Vocal Delivery â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+    async def _do_speak(
+        self,
+        text: str,
+        *,
+        rate: Optional[str] = None,
+        pitch: Optional[str] = None,
+        volume: Optional[str] = None,
+    ) -> None:
+        if is_workstation_locked():
+            logger.info(f"[VoicePipeline] Spoken output suppressed: Workstation locked.")
+            self._ctx.transition(PipelineState.IDLE)
+            await self._emit_state()
+            return
+
+        if self._is_muted:
+            logger.debug(f"TTS muted â€” skipping: '{text[:60]}'")
+            self._enter_follow_up_or_idle()
+            return
+
+        self._ctx.transition(PipelineState.SPEAKING)
+        await self._emit_state()

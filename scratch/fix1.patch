@@ -1,0 +1,42 @@
+﻿diff --git a/voice/audio_playback.py b/voice/audio_playback.py
+index 68769bb..9c3318a 100644
+--- a/voice/audio_playback.py
++++ b/voice/audio_playback.py
+@@ -138,6 +138,7 @@ class InterruptiblePlayback:
+         # completing and playback starting, preserving the flag prevents unary
+         # playback from starting and ensures the interrupt signal is not wiped.
+         if self._interrupt_flag.is_set():
++            self._interrupt_flag.clear()
+             return False
+         self._interrupt_flag.clear()
+         loop = asyncio.get_running_loop()
+@@ -180,6 +181,7 @@ class InterruptiblePlayback:
+             with self._playback_lock:
+                 if self._interrupt_flag.is_set():
+                     self._is_playing = False
++                    self._interrupt_flag.clear()
+                     return False
+ 
+                 stream = sd.OutputStream(
+@@ -239,6 +241,7 @@ class InterruptiblePlayback:
+                         pass
+                     self._active_stream = None
+             self._is_playing = False
++            self._interrupt_flag.clear()
+ 
+     async def play_stream_chunks(
+         self,
+@@ -260,6 +263,7 @@ class InterruptiblePlayback:
+         # without allocating stream resources or setting _is_playing to True.
+         if self._interrupt_flag.is_set():
+             logger.debug("[AudioPlayer] Streaming playback pre-empted by interrupt flag before starting.")
++            self._interrupt_flag.clear()
+             return False
+         self._interrupt_flag.clear()
+         self._is_playing = True
+@@ -376,4 +380,5 @@ class InterruptiblePlayback:
+                         pass
+                 self._active_stream = None
+             self._is_playing = False
++            self._interrupt_flag.clear()
+ 

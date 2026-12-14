@@ -1,0 +1,149 @@
+﻿
+  agent\core.py:16:    from jarvis.core.agent_config import get_agent_config
+  agent\core.py:17:
+  agent\core.py:18:    agent = AgentCore(get_agent_config(), bus)
+> agent\core.py:19:    pipeline.set_response_handler(agent.handle)
+  agent\core.py:20:"""
+  agent\core.py:21:from __future__ import annotations
+  agent\core.py:22:
+  agent\core.py:51:
+  agent\core.py:52:    Usage (from server.py lifespan):
+  agent\core.py:53:        agent = AgentCore(get_agent_config(), bus)
+> agent\core.py:54:        pipeline.set_response_handler(agent.handle)
+  agent\core.py:55:    """
+  agent\core.py:56:
+  agent\core.py:57:    def __init__(
+  agent\core.py:386:
+  agent\core.py:387:        return response
+  agent\core.py:388:
+> agent\core.py:389:    async def handle_stream(
+  agent\core.py:390:        self,
+  agent\core.py:391:        text: Optional[str] = None,
+  agent\core.py:392:        *,
+  api\server.py:108:        logger.info("[server lifespan] Reusing injected VoicePipeline singleton.")
+  api\server.py:109:    else:
+  api\server.py:110:        pipeline = VoicePipeline(voice_cfg, bus)
+> api\server.py:111:        pipeline.set_response_handler(agent.handle)
+  api\server.py:112:        app.state.pipeline = pipeline
+  api\server.py:113:        owns_pipeline = True
+  api\server.py:114:
+  api\server.py:194:
+  api\server.py:195:        from jarvis.agent.core import AgentCore
+  api\server.py:196:        agent = AgentCore(cfg, bus, memory)
+> api\server.py:197:        pipeline.set_response_handler(agent.handle)
+  api\server.py:198:    """
+  api\server.py:199:    return f"Understood. You said: {text}. The agent core is not yet connected, sir."
+  api\server.py:200:
+  api\routes\voice.py:78:    pipeline = request.app.state.pipeline
+  api\routes\voice.py:79:    t0       = time.monotonic()
+  api\routes\voice.py:80:
+> api\routes\voice.py:81:    if pipeline._response_handler is None:
+  api\routes\voice.py:82:        return ChatResponse(
+  api\routes\voice.py:83:            response    = "No agent connected yet.",
+  api\routes\voice.py:84:            spoken      = False,
+  api\routes\voice.py:86:        )
+  api\routes\voice.py:87:
+  api\routes\voice.py:88:    try:
+> api\routes\voice.py:89:        response_text = await pipeline._response_handler(body.text)
+  api\routes\voice.py:90:    except Exception as exc:
+  api\routes\voice.py:91:        logger.error(f"Chat handler error: {exc}", exc_info=True)
+  api\routes\voice.py:92:        return ChatResponse(
+  api\routes\voice.py:311:                text = msg.data.get("text", "").strip()
+  api\routes\voice.py:312:                if not text:
+  api\routes\voice.py:313:                    return
+> api\routes\voice.py:314:                if pipeline._response_handler:
+> api\routes\voice.py:315:                    response = await pipeline._response_handler(text)
+  api\routes\voice.py:316:                    if response:
+  api\routes\voice.py:317:                        await pipeline.speak(response)
+  api\routes\voice.py:318:                        from jarvis.core.events import bus
+  reasoning\executor.py:213:                    state.mission.status = MissionStatus.BLOCKED
+  reasoning\executor.py:214:                else:
+  reasoning\executor.py:215:                    state.mission.status = MissionStatus.FAILED
+> reasoning\executor.py:216:                state.mission.completed_at = time.time()
+  reasoning\executor.py:217:                await self._mission_store.save(state.mission)
+  reasoning\executor.py:218:
+  reasoning\executor.py:219:                # Emit canonical structured background mission events for 
+ProactivityEngine / DeliveryPolicyAdapter
+  reasoning\executor.py:225:                    "status":       m_status,
+  reasoning\executor.py:226:                    "objective":    state.mission.objective,
+  reasoning\executor.py:227:                    "error":        getattr(state.mission, "error", None) or state.error,
+> reasoning\executor.py:228:                    "completed_at": state.mission.completed_at,
+  reasoning\executor.py:229:                    "event_id":     m_event_id,
+  reasoning\executor.py:230:                }
+  reasoning\executor.py:231:                if state.mission.status == MissionStatus.COMPLETED:
+> reasoning\executor.py:232:                    await self._emit("mission.completed", **event_payload)
+  reasoning\executor.py:233:                elif state.mission.status == MissionStatus.FAILED:
+  reasoning\executor.py:234:                    await self._emit("mission.failed", **event_payload)
+  reasoning\executor.py:235:                elif state.mission.status == MissionStatus.BLOCKED:
+  runtime\launcher.py:321:        # ── Voice pipeline ────────────────────────────────────────────────────
+  runtime\launcher.py:322:        from jarvis.voice.pipeline import VoicePipeline
+  runtime\launcher.py:323:        self._pipeline = VoicePipeline(voice_cfg, bus)
+> runtime\launcher.py:324:        self._pipeline.set_response_handler(self._agent.handle)
+  runtime\launcher.py:325:
+  runtime\launcher.py:326:        # ── FastAPI app ───────────────────────────────────────────────────────
+  runtime\launcher.py:327:        from jarvis.api.server  import create_app
+  runtime\mission_recovery.py:326:            all_done = all(s.status == MissionStatus.COMPLETED for s in 
+mission.steps)
+  runtime\mission_recovery.py:327:            if all_done:
+  runtime\mission_recovery.py:328:                mission.status = MissionStatus.COMPLETED
+> runtime\mission_recovery.py:329:                mission.completed_at = time.time()
+  runtime\mission_recovery.py:330:                logger.info(f"[mission_recovery] All steps in mission {mission_id} 
+completed.")
+  runtime\mission_recovery.py:331:            else:
+  runtime\mission_recovery.py:332:                mission.status = MissionStatus.PENDING
+  runtime\proactivity.py:332:                pass
+  runtime\proactivity.py:333:
+  runtime\proactivity.py:334:        # 5. Phase 10.2.15: Background mission lifecycle events & deduplication
+> runtime\proactivity.py:335:        @self._bus.on("mission.completed")
+  runtime\proactivity.py:336:        async def _on_mission_completed(mission_id: str = "", objective: str = "", 
+event_id: str = "", **_):
+  runtime\proactivity.py:337:            e_id = event_id or f"{mission_id}:COMPLETED"
+  runtime\proactivity.py:338:            if not self._record_delivered_event(e_id):
+  voice\pipeline.py:159:        self._stream: Optional[sd.InputStream] = None
+  voice\pipeline.py:160:
+  voice\pipeline.py:161:        # Agent callback
+> voice\pipeline.py:162:        self._response_handler: Optional[Callable] = None
+  voice\pipeline.py:163:
+  voice\pipeline.py:164:        # Subordinate components
+  voice\pipeline.py:165:        self._spectrum_analyzer = SpectrumAnalyzer(sample_rate=self._cfg.sample_rate)
+  voice\pipeline.py:202:
+  voice\pipeline.py:203:    # ── Public API ────────────────────────────────────────────────────────
+  voice\pipeline.py:204:
+> voice\pipeline.py:205:    def set_response_handler(self, handler: Callable) -> None:
+  voice\pipeline.py:206:        """Register the async agent: async def handler(text: str) → str."""
+> voice\pipeline.py:207:        self._response_handler = handler
+  voice\pipeline.py:208:
+  voice\pipeline.py:209:    async def start(self) -> None:
+  voice\pipeline.py:210:        if self._running:
+  voice\pipeline.py:930:        self._ctx.transition(PipelineState.THINKING)
+  voice\pipeline.py:931:        await self._emit_state()
+  voice\pipeline.py:932:
+> voice\pipeline.py:933:        if self._response_handler is None:
+  voice\pipeline.py:934:            response = f"Understood. You said: {transcript}. No agent is connected yet."
+  voice\pipeline.py:935:            await self._do_speak(response)
+  voice\pipeline.py:936:            return
+  voice\pipeline.py:937:
+> voice\pipeline.py:938:        # Check if connected agent supports streaming handle_stream
+> voice\pipeline.py:939:        agent = getattr(self._response_handler, "__self__", None)
+> voice\pipeline.py:940:        if agent is not None and hasattr(agent, "handle_stream"):
+  voice\pipeline.py:941:            try:
+  voice\pipeline.py:942:                await self._do_streaming_thinking(agent, transcript, 
+transcript_ts=transcript_ts)
+  voice\pipeline.py:943:                return
+  voice\pipeline.py:945:                logger.error(f"Streaming thinking error, falling back to unary: {exc}", 
+exc_info=True)
+  voice\pipeline.py:946:
+  voice\pipeline.py:947:        try:
+> voice\pipeline.py:948:            response = await self._response_handler(transcript)
+  voice\pipeline.py:949:        except Exception as exc:
+  voice\pipeline.py:950:            logger.error(f"Agent handler error: {exc}", exc_info=True)
+  voice\pipeline.py:951:            await self._recover(str(exc))
+  voice\pipeline.py:968:        # detect if a barge-in has superseded this streaming session.
+  voice\pipeline.py:969:        _stream_turn_gen = self._turn_generation
+  voice\pipeline.py:970:
+> voice\pipeline.py:971:        session = await agent.handle_stream(transcript, transcript_ts=transcript_ts)
+  voice\pipeline.py:972:        self._active_cognitive_stream = session
+  voice\pipeline.py:973:
+  voice\pipeline.py:974:        # Adaptive vocal delivery parameters
+
+

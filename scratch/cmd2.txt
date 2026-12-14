@@ -1,0 +1,130 @@
+﻿          3. while ready and not cancelled:
+               await pause gate
+               claim_step() atomically (prevents double-claim)
+               check idempotency / execution_class before executing
+               run ready steps concurrently
+               apply failure policy per failed step
+               sync PlanStep facade from canonical MissionStep state
+               recompute ready from canonical Mission DAG
+          4. build ExecutionResult and checkpoint terminal Mission state.
+        """
+        # Accept either ExecutionPlan or Mission (duck-typing for cross-module compat)
+        if hasattr(plan_or_mission, 'mission_id') and not hasattr(plan_or_mission, 'plan_id'):
+            # It's a Mission object â€” build a lightweight ExecutionPlan facade
+            plan = self._plan_from_mission(plan_or_mission)
+            mission = plan_or_mission
+        else:
+            plan = plan_or_mission
+            mission = None
+
+        state = _RunState(plan=plan)
+        if getattr(plan, "intent", None) and getattr(plan.intent, "images", None):
+            state.step_context["images"] = plan.intent.images
+        state.pause_event.set()   # not paused by default
+        self._runs[plan.plan_id] = state
+
+        # Initialize canonical mission representation if store is available
+        if self._mission_store is not None:
+            try:
+                from jarvis.core.missions import MissionStatus
+                if mission is None:
+                    mission = plan.to_mission()
+                mission.status = MissionStatus.RUNNING
+                state.mission = mission
+                await self._mission_store.save(mission)
+            except Exception as exc:
+                logger.warning(f"[executor] failed to initialize canonical mission: {exc}")
+        elif mission is not None:
+            state.mission = mission
+
+        await self._emit("reasoning.task_started", plan_id=plan.plan_id)
+        m_id = state.mission.mission_id if state.mission is not None else getattr(plan, "mission_id", None) or plan.plan_id
+        m_obj = getattr(state.mission, "objective", None) if state.mission is not None else getattr(plan, "objective", None) or "Autonomous Execution"
+        m_steps = len(state.mission.steps) if state.mission is not None else len(plan.steps)
+        await self._emit(
+            "mission.started",
+            mission_id=m_id,
+            objective=m_obj,
+            total_steps=m_steps,
+            steps_count=m_steps,
+            status="RUNNING",
+        )
+
+        try:
+            await self._run_loop(state)
+        except asyncio.CancelledError:
+            state.status = ExecutionStatus.CANCELLED
+        except Exception as exc:
+            logger.error(f"[executor] plan {plan.plan_id} crashed: {exc}", exc_info=True)
+            state.status = ExecutionStatus.FAILED
+            state.error  = str(exc)
+
+        # Update terminal canonical mission state
+        if self._mission_store is not None and state.mission is not None:
+            try:
+                from jarvis.core.missions import MissionStatus
+                if state.status == ExecutionStatus.COMPLETED:
+                    state.mission.status = MissionStatus.COMPLETED
+                elif state.status == ExecutionStatus.CANCELLED:
+                    state.mission.status = MissionStatus.CANCELLED
+                elif state.status == ExecutionStatus.PAUSED:
+                    state.mission.status = MissionStatus.PAUSED
+                elif state.status == ExecutionStatus.AWAITING_CONFIRMATION:
+                    state.mission.status = MissionStatus.BLOCKED
+                else:
+                    state.mission.status = MissionStatus.FAILED
+                state.mission.completed_at = time.time()
+                await self._mission_store.save(state.mission)
+
+                # Emit canonical structured background mission events for ProactivityEngine / DeliveryPolicyAdapter
+                m_id = state.mission.mission_id
+                m_status = state.mission.status.value
+                m_event_id = f"{m_id}:{m_status}"
+                event_payload = {
+                    "mission_id":   m_id,
+                    "status":       m_status,
+                    "objective":    state.mission.objective,
+                    "error":        getattr(state.mission, "error", None) or state.error,
+                    "completed_at": state.mission.completed_at,
+                    "event_id":     m_event_id,
+                }
+                if state.mission.status == MissionStatus.COMPLETED:
+                    await self._emit("mission.completed", **event_payload)
+                elif state.mission.status == MissionStatus.FAILED:
+                    await self._emit("mission.failed", **event_payload)
+                elif state.mission.status == MissionStatus.BLOCKED:
+                    await self._emit("mission.blocked", **event_payload)
+
+            except Exception as exc:
+                logger.warning(f"[executor] failed to save terminal mission state: {exc}")
+
+        result = self._build_result(state)
+
+        await self._emit(
+            "reasoning.execution_complete",
+            plan_id  = plan.plan_id,
+            status   = result.status.value,
+            duration_s = result.total_duration_s,
+        )
+
+        self._runs.pop(plan.plan_id, None)
+        return result
+
+
+    @staticmethod
+    def _plan_from_mission(mission: Any) -> ExecutionPlan:
+        """Build a lightweight ExecutionPlan facade from a canonical Mission."""
+        steps = [PlanStep.from_mission_step(ms) for ms in mission.steps]
+        return ExecutionPlan(
+            plan_id   = mission.mission_id,
+            steps     = steps,
+            objective = mission.objective,
+            mission_id = mission.mission_id,
+        )
+
+    async def cancel(self, plan_id: str) -> bool:
+        state = self._runs.get(plan_id)
+        if state is None:
+            return False
+        state.cancel_event.set()
+        state.pause_event.set()   # release any pause wait so cancel takes effect
