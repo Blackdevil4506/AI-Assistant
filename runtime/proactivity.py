@@ -472,8 +472,10 @@ class ProactivityEngine(ServiceModule):
 
         # 2. Speak if authorized by delivery policy and not locked
         if can_speak and self._voice_pipeline and hasattr(self._voice_pipeline, "speak"):
-            # Hard lock check immediately before dispatching TTS
-            if not is_workstation_locked():
+            from jarvis.core.config import get_config
+            if not getattr(get_config(), "proactive_speech_enabled", True):
+                logger.info(f"[proactive] suppressed: {message}")
+            elif not is_workstation_locked():
                 logger.info(f"Proactive spoken alert: '{message}'")
                 try:
                     async with self._tts_lock:
