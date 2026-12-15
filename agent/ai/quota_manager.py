@@ -96,6 +96,8 @@ class QuotaManager:
         self._history:  List[UsageRecord]       = []
         self._max_history: int                  = 1_000
         self._lock: asyncio.Lock                = asyncio.Lock()
+        self._rpm_timestamps: Dict[str, List[float]] = {}
+        self._rpm_limits: Dict[str, int]        = {"gemini": 12}
 
     # ── Configuration ──────────────────────────────────────────────────────────
 
@@ -136,6 +138,10 @@ class QuotaManager:
     ) -> None:
         """Call before a request is dispatched — records the attempt."""
         self._ensure(provider_name)
+        now = time.monotonic()
+        ts_list = self._rpm_timestamps.setdefault(provider_name, [])
+        ts_list[:] = [t for t in ts_list if (now - t) < 60.0]
+        ts_list.append(now)
         u = self._usage[provider_name]
         self._auto_reset(provider_name)
         u.requests_today     += 1
@@ -249,6 +255,14 @@ class QuotaManager:
         if (state.hourly_token_limit is not None and
                 u.tokens_this_hour >= state.hourly_token_limit):
             return False
+
+        if provider_name in self._rpm_limits:
+            now = time.monotonic()
+            ts_list = self._rpm_timestamps.setdefault(provider_name, [])
+            ts_list[:] = [t for t in ts_list if (now - t) < 60.0]
+            if len(ts_list) >= self._rpm_limits[provider_name]:
+                logger.info(f"[quota] {provider_name} at cap ({self._rpm_limits[provider_name]}/min), using fallback")
+                return False
 
         return True
 

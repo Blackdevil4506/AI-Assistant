@@ -132,6 +132,11 @@ class ToolDispatcher:
                 
             preview = bound_preview(result.data, max_len=200)
             logger.info(f"Tool result [{tool_name}]: {preview[:120]}")
+            from jarvis.core.redaction import redact_secrets
+            if isinstance(result.data, str):
+                result.data = redact_secrets(result.data)
+            if isinstance(result.error, str):
+                result.error = redact_secrets(result.error)
             await self._bus.emit(
                 "agent.tool_result",
                 tool    = tool_name,

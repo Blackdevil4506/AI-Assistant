@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JARVIS — Holographic Orb HUD</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; color: #ff9d3b; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    #orb-container { position: fixed; inset: 0; }
+    #hud { position: fixed; top: 16px; left: 16px; z-index: 10; display: flex; gap: 10px; align-items: center; }
+    .pill { padding: 6px 12px; border: 1px solid rgba(255, 157, 59, 0.45); background: rgba(10, 6, 2, 0.7); border-radius: 6px; font-size: 12px; letter-spacing: 0.08em; cursor: pointer; color: #ff9d3b; }
+    .pill:hover { background: rgba(255, 157, 59, 0.15); }
+    #cam-video { position: fixed; bottom: 16px; right: 16px; width: 180px; border-radius: 8px; border: 1px solid rgba(255, 157, 59, 0.35); opacity: 0.85; display: none; transform: scaleX(-1); }
+    #cam-overlay { position: fixed; bottom: 16px; right: 16px; width: 180px; border-radius: 8px; pointer-events: none; display: none; }
+  </style>
+</head>
+<body>
+  <div id="orb-container"></div>
+  <div id="hud">
+    <span class="pill" id="state-pill">STATE: IDLE</span>
+    <button class="pill" id="gesture-btn">GESTURES OFF (G)</button>
+    <button class="pill" id="reset-btn">RESET (R)</button>
+    <button class="pill" id="zoom-in-btn">ZOOM +</button>
+    <button class="pill" id="zoom-out-btn">ZOOM -</button>
+    <button class="pill state-btn" data-state="idle">IDLE</button>
+    <button class="pill state-btn" data-state="listening">LISTENING</button>
+    <button class="pill state-btn" data-state="thinking">THINKING</button>
+    <button class="pill state-btn" data-state="speaking">SPEAKING</button>
+    <button class="pill state-btn" data-state="error">ERROR</button>
+  </div>
+  <video id="cam-video" playsinline muted></video>
+  <canvas id="cam-overlay"></canvas>
+
+  <script type="module">
+    import { createOrbScene } from "/src/lib/orbScene.ts";
+    import { HandTracker } from "/src/lib/handTracker.ts";
+
+    const container = document.getElementById("orb-container");
+    const scene = createOrbScene(container);
+
+    const video = document.getElementById("cam-video");
+    const overlay = document.getElementById("cam-overlay");
+    const gestureBtn = document.getElementById("gesture-btn");
+    const resetBtn = document.getElementById("reset-btn");
+    const statePill = document.getElementById("state-pill");
+
+    let tracker = null;
+
+    async function toggleGestures() {
+      if (tracker) {
+        tracker.stop();
+        tracker = null;
+        video.style.display = "none";
+        overlay.style.display = "none";
+        gestureBtn.textContent = "GESTURES OFF (G)";
+        return;
+      }
+      gestureBtn.textContent = "STARTING...";
+      tracker = new HandTracker(video, overlay, {
+        onRotate: (dt, dp) => scene.rotateBy(dt, dp),
+        onZoom: (factor) => scene.zoomBy(factor),
+        onStatus: (s) => {
+          gestureBtn.textContent = `GESTURES: ${s.mode.toUpperCase()} (${s.hands})`;
+        },
+      });
+      try {
+        await tracker.start();
+        video.style.display = "block";
+        overlay.style.display = "block";
+      } catch (err) {
+        tracker.stop();
+        tracker = null;
+        gestureBtn.textContent = "CAMERA DENIED";
+      }
+    }
+
+    gestureBtn.addEventListener("click", () => void toggleGestures());
+    resetBtn.addEventListener("click", () => scene.resetView());
+    document.getElementById("zoom-in-btn").addEventListener("click", () => scene.zoomIn());
+    document.getElementById("zoom-out-btn").addEventListener("click", () => scene.zoomOut());
+    document.querySelectorAll(".state-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const st = btn.getAttribute("data-state") || "idle";
+        statePill.textContent = `STATE: ${st.toUpperCase()}`;
+        if (typeof scene.setState === "function") scene.setState(st);
+      });
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "g" || e.key === "G") void toggleGestures();
+      if (e.key === "r" || e.key === "R") scene.resetView();
+      if (e.key === "+" || e.key === "=") scene.zoomIn();
+      if (e.key === "-" || e.key === "_") scene.zoomOut();
+    });
+
+    // Optional live WebSocket state sync with JARVIS backend
+    let gotPipelineState = false; // backend sends explicit pipeline.state events
+    let audioForcedSpeaking = false; // we switched to speaking from audio alone
+    let audioIdleTimer = 0;
+
+    function applyState(st) {
+      statePill.textContent = `STATE: ${st.toUpperCase()}`;
+      if (typeof scene.setState === "function") scene.setState(st);
+    }
+
+    document.querySelectorAll(".state-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        // A manual preview owns the orb until the backend sends something new
+        audioForcedSpeaking = false;
+        clearTimeout(audioIdleTimer);
+      });
+    });
+
+    function connectWs() {
+      let ws;
+      try {
+        ws = new WebSocket("ws://127.0.0.1:8000/ws");
+      } catch {
+        return;
+      }
+      ws.onmessage = (ev) => {
+        let msg;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        if (msg.type === "pipeline.state" && msg.state) {
+          gotPipelineState = true;
+          audioForcedSpeaking = false;
+          clearTimeout(audioIdleTimer);
+          applyState(String(msg.state).toLowerCase());
+        } else if (msg.type === "pipeline.audio_spectrum") {
+          const lvl = Number(msg.energy ?? msg.rms ?? 0);
+          if (typeof scene.setAudioLevel === "function") scene.setAudioLevel(lvl);
+          // Only infer "speaking" from audio when the backend doesn't report state
+          if (!gotPipelineState) {
+            if (!audioForcedSpeaking) {
+              audioForcedSpeaking = true;
+              applyState("speaking");
+            }
+            clearTimeout(audioIdleTimer);
+            audioIdleTimer = setTimeout(() => {
+              audioForcedSpeaking = false;
+              applyState("idle");
+            }, 700);
+          }
+        }
+      };
+      // Reconnect quietly so the HUD recovers if the backend starts later
+      ws.onclose = () => setTimeout(connectWs, 3000);
+      ws.onerror = () => ws.close();
+    }
+    connectWs();
+  </script>
+</body>
+</html>

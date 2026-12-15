@@ -6,7 +6,7 @@
  * Hardware Status Bar, and Fullscreen Overlay.
  */
 
-import { HologramVisualizer } from './hologram_visualizer.js';
+import { createOrbScene } from '../lib/orbScene.ts';
 import { JarvisWSClient } from './ws_client.js';
 import { HUDTerminal } from './terminal.js';
 import { HUDSettings } from './settings.js';
@@ -19,7 +19,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const wsUrl = `ws://${apiHost}:8765/ws`;
 
   // 1. Initialize Subsystems (Phase 10.2.21 Hologram Visualizer)
-  const visualizer = new HologramVisualizer('hologramFrame');
+  const _orbContainer = document.getElementById('hologramFrame');
+const _orbScene = _orbContainer ? createOrbScene(_orbContainer) : null;
+const visualizer = {
+  setState: (s) => _orbScene?.setState?.(s),
+  setAudioLevel: (lvl) => _orbScene?.setAudioLevel?.(lvl),
+};
   window.__JARVIS_VISUALIZER__ = visualizer;
   const wsClient = new JarvisWSClient(wsUrl);
   const terminal = new HUDTerminal(wsClient);

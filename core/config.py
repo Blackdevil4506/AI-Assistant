@@ -151,6 +151,7 @@ class VoiceConfig(BaseSettings):
     )
     tts_rate: str = Field("+5%", description="Speaking rate offset for Edge TTS")
     tts_pitch: str = Field("-5Hz", description="Pitch offset for Edge TTS (lower = deeper)")
+    tts_fx_amount: float = Field(0.0, ge=0.0, le=2.0, description="Optional metallic voice DSP amount (0=clean, 1=default)")
 
     # ── UX Sounds ─────────────────────────────────────────────────────────────
     sounds_enabled: bool = True

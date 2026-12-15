@@ -927,6 +927,15 @@ class VoicePipeline:
     # ── Thinking (agent handoff) ──────────────────────────────────────────
 
     async def _do_thinking(self, transcript: str, transcript_ts: Optional[float] = None) -> None:
+        import re
+        alnum = re.sub(r"[^a-zA-Z0-9]", "", transcript)
+        norm = re.sub(r"[^\w\s]", "", transcript).strip().lower()
+        _HALLUCINATIONS = {"thank you", "you", "bye", "thanks for watching"}
+        if len(alnum) < 2 or norm in _HALLUCINATIONS:
+            logger.info(f"[stt] dropped transcript: {transcript!r}")
+            self._enter_follow_up_or_idle()
+            return
+
         self._ctx.transition(PipelineState.THINKING)
         await self._emit_state()
 
