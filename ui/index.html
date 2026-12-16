@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="cyan">
+<html lang="en" data-theme="amber">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;600;800;900&family=JetBrains+Mono:wght@300;400;600;700&family=Inter:wght@300;400;500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./src/styles/hud.css" />
+  <link rel="stylesheet" href="./src/styles/orb-integration.css" />
 </head>
 <body class="hud-body">
   <!-- Scanlines & Holographic Grid Overlay -->
@@ -44,6 +45,16 @@
         </button>
         <button id="btnToggleFullscreen" class="hud-btn" title="Toggle Fullscreen HUD (F11)">
           <span class="btn-icon">⛶</span> OVERLAY
+        </button>
+        <span class="hud-btn-sep"></span>
+        <button id="btnGestures" class="hud-btn" title="Hand gestures: pinch to spin, two-hand pinch to zoom (G)">
+          <span class="btn-icon">✋</span> GESTURES OFF
+        </button>
+        <button id="btnResetView" class="hud-btn" title="Reset orb view (R)">⟲ RESET</button>
+        <button id="btnZoomIn" class="hud-btn" title="Zoom in (+)">＋</button>
+        <button id="btnZoomOut" class="hud-btn" title="Zoom out (-)">－</button>
+        <button id="btnOpenOrbApp" class="hud-btn" title="Open the Ultron Orb as its own app window">
+          <span class="btn-icon">◉</span> ORB APP
         </button>
       </div>
 
@@ -254,6 +265,10 @@
     </footer>
 
   </div>
+
+  <!-- Hand-tracking camera preview (shown only while gestures are on) -->
+  <video id="camVideo" playsinline muted></video>
+  <canvas id="camOverlay"></canvas>
 
   <!-- Application Entry Script -->
   <script type="module" src="./src/scripts/app.js"></script>

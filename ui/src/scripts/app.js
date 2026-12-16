@@ -6,7 +6,7 @@
  * Hardware Status Bar, and Fullscreen Overlay.
  */
 
-import { createOrbScene } from '../lib/orbScene.ts';
+import { HologramVisualizer, openInNewWindow } from './hologram_visualizer.js';
 import { JarvisWSClient } from './ws_client.js';
 import { HUDTerminal } from './terminal.js';
 import { HUDSettings } from './settings.js';
@@ -19,12 +19,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const wsUrl = `ws://${apiHost}:8765/ws`;
 
   // 1. Initialize Subsystems (Phase 10.2.21 Hologram Visualizer)
-  const _orbContainer = document.getElementById('hologramFrame');
-const _orbScene = _orbContainer ? createOrbScene(_orbContainer) : null;
-const visualizer = {
-  setState: (s) => _orbScene?.setState?.(s),
-  setAudioLevel: (lvl) => _orbScene?.setAudioLevel?.(lvl),
-};
+  const visualizer = new HologramVisualizer();
   window.__JARVIS_VISUALIZER__ = visualizer;
   const wsClient = new JarvisWSClient(wsUrl);
   const terminal = new HUDTerminal(wsClient);
@@ -391,8 +386,26 @@ const visualizer = {
     }
   });
 
-  // 5. Global Hotkeys: Ctrl+K / Escape / F11
+  // 4b. Orb controls: hand gestures, view, zoom, standalone app window
+  const byId = (id) => document.getElementById(id);
+  byId('btnGestures')?.addEventListener('click', () => void visualizer.toggleGestures());
+  byId('btnResetView')?.addEventListener('click', () => visualizer.resetView());
+  byId('btnZoomIn')?.addEventListener('click', () => visualizer.zoomIn());
+  byId('btnZoomOut')?.addEventListener('click', () => visualizer.zoomOut());
+  byId('btnOpenOrbApp')?.addEventListener('click', () =>
+    openInNewWindow('/ultron-orb.html', 'ultron-orb', 'JARVIS // Ultron Orb'));
+
+  // 5. Global Hotkeys: Ctrl+K / Escape / F11 / G R + -
   document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+    if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'g') void visualizer.toggleGestures();
+      else if (k === 'r') visualizer.resetView();
+      else if (k === '+' || k === '=') visualizer.zoomIn();
+      else if (k === '-' || k === '_') visualizer.zoomOut();
+    }
     // Ctrl+K: Toggle terminal
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();

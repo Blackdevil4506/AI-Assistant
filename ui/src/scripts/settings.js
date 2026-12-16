@@ -205,7 +205,7 @@ export class HUDSettings {
   }
 
   loadSavedTheme() {
-    const saved = localStorage.getItem('jarvis_hud_theme') || 'cyan';
+    const saved = localStorage.getItem('jarvis_hud_theme') || 'amber';
     this.setTheme(saved);
   }
 }

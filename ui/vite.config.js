@@ -1,4 +1,5 @@
 import { defineConfig } from "vite";
+import { resolve } from "node:path";
 
 // https://vitejs.dev/config/
 export default defineConfig({
@@ -14,6 +15,12 @@ export default defineConfig({
     target: "esnext",
     outDir: "dist",
     assetsDir: "assets",
-    minify: "esbuild"
+    minify: "esbuild",
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, "index.html"),
+        orb: resolve(__dirname, "ultron-orb.html")
+      }
+    }
   }
 });
