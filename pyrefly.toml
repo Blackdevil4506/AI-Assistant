@@ -1,0 +1,7 @@
+search-path = [".."]
+
+[errors]
+missing-import = false
+unknown-name = false
+bad-assignment = false
+missing-attribute = false

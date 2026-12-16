@@ -312,6 +312,7 @@ class AgentCore:
 
         user_text = text or ""
         t0 = time.monotonic()
+        tp0 = time.perf_counter()
         img_info = f" with {len(images)} image(s)" if images else ""
         logger.info(f"Agent received: '{user_text}'{img_info}")
 
@@ -321,9 +322,12 @@ class AgentCore:
         turn_completed_normally = False
 
         # Connection Point 1 — notify memory layer that a new turn is starting (text only)
+        t_mem_start = 0.0
         if self._memory:
             try:
+                _tm0 = time.perf_counter()
                 await self._memory.on_turn_start(user_text)
+                t_mem_start = (time.perf_counter() - _tm0) * 1000
             except Exception as exc:
                 logger.warning(f"Memory on_turn_start error: {exc}")
 
@@ -331,7 +335,22 @@ class AgentCore:
 
         response = "I encountered an error processing that request, sir. Please try again."
         try:
-            response = await self._run(user_text, images=images)
+            # Fast path for trivial greetings/thanks (no images): skip planner/tool_chain
+            _norm = user_text.lower().strip().rstrip("!?.,")
+            _TRIVIAL_REPLIES = {
+                "hey": "At your service, sir.",
+                "hi": "Hello, sir. How can I assist you?",
+                "hello": "Good to hear from you, sir. Ready when you are.",
+                "hey jarvis": "Yes, sir?",
+                "hi jarvis": "At your service, sir.",
+                "hello jarvis": "Hello, sir. How may I help?",
+                "thanks": "You're welcome, sir.",
+                "thank you": "Anytime, sir.",
+            }
+            if not images and _norm in _TRIVIAL_REPLIES:
+                response = _TRIVIAL_REPLIES[_norm]
+            else:
+                response = await self._run(user_text, images=images)
             turn_completed_normally = True
         except asyncio.CancelledError:
             response = "Request cancelled, sir."
@@ -342,13 +361,20 @@ class AgentCore:
             response = f"I encountered an error processing that request, sir: {exc}"
         finally:
             # Connection Point 3 — hand completed turn to memory layer (text only, raw images never stored)
+            t_mem_end = 0.0
             if self._memory:
                 try:
+                    _tme0 = time.perf_counter()
                     await self._memory.on_turn_end(user_text, response, list(self._turn_tools))
+                    t_mem_end = (time.perf_counter() - _tme0) * 1000
                 except Exception as exc:
                     logger.warning(f"Memory on_turn_end error: {exc}")
 
             duration = time.monotonic() - t0
+            total_ms = (time.perf_counter() - tp0) * 1000
+            logger.info(
+                f"[timing] mem_start={t_mem_start:.0f}ms | mem_end={t_mem_end:.0f}ms | agent_total={total_ms:.0f}ms"
+            )
             logger.info(f"Agent responded in {duration:.2f}s: '{response[:100]}'")
             try:
                 await self._bus.emit(
@@ -577,13 +603,18 @@ class AgentCore:
         for context (never bypassed); ToolDispatcher is accessed only through
         PlanExecutor -> ToolDispatcher -> SecurityGate.
         """
+        _tc0 = time.perf_counter()
         if self._memory:
             context = await self._memory.get_context(user_text)
         else:
             from jarvis.memory.types import MemoryContext
             context = MemoryContext()
+        t_ctx_ms = (time.perf_counter() - _tc0) * 1000
 
+        _tr0 = time.perf_counter()
         result = await self._reasoning.process(user_text, context, images=images)
+        t_reason_ms = (time.perf_counter() - _tr0) * 1000
+        logger.info(f"[timing] memory_retrieval={t_ctx_ms:.0f}ms | reasoning={t_reason_ms:.0f}ms")
 
         if result.execution and result.execution.tool_calls_made:
             self._turn_tools = list(result.execution.tool_calls_made)

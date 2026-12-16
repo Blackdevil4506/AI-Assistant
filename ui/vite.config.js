@@ -18,8 +18,7 @@ export default defineConfig({
     minify: "esbuild",
     rollupOptions: {
       input: {
-        main: resolve(__dirname, "index.html"),
-        orb: resolve(__dirname, "ultron-orb.html")
+        main: resolve(__dirname, "index.html")
       }
     }
   }

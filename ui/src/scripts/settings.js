@@ -193,7 +193,7 @@ export class HUDSettings {
 
   setTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('jarvis_hud_theme', theme);
+    localStorage.setItem('jarvis_hud_theme_v2', theme);
 
     this.themeBtns.forEach((btn) => {
       if (btn.getAttribute('data-theme') === theme) {
@@ -205,7 +205,7 @@ export class HUDSettings {
   }
 
   loadSavedTheme() {
-    const saved = localStorage.getItem('jarvis_hud_theme') || 'amber';
+    const saved = localStorage.getItem('jarvis_hud_theme_v2') || 'amber';
     this.setTheme(saved);
   }
 }

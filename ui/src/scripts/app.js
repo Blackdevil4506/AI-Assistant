@@ -6,7 +6,7 @@
  * Hardware Status Bar, and Fullscreen Overlay.
  */
 
-import { HologramVisualizer, openInNewWindow } from './hologram_visualizer.js';
+import { HologramVisualizer } from './hologram_visualizer.js';
 import { JarvisWSClient } from './ws_client.js';
 import { HUDTerminal } from './terminal.js';
 import { HUDSettings } from './settings.js';
@@ -315,6 +315,17 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
 
+    // CPU (shown only when the backend reports it)
+    const cpuRaw = typeof stats.cpu === 'number' ? stats.cpu : (stats.cpu?.percent ?? stats.cpu_percent);
+    if (typeof cpuRaw === 'number') {
+      const cpuMetric = document.getElementById('cpuMetric');
+      if (cpuMetric) cpuMetric.style.display = 'flex';
+      const cpuVal = document.getElementById('cpuVal');
+      const cpuFill = document.getElementById('cpuFill');
+      if (cpuVal) cpuVal.innerText = `${Math.round(cpuRaw)}%`;
+      if (cpuFill) cpuFill.style.width = `${Math.min(100, Math.max(0, cpuRaw))}%`;
+    }
+
     // Mode
     if (stats.mode && modeVal) {
       modeVal.innerText = String(stats.mode).toUpperCase();
@@ -392,8 +403,36 @@ document.addEventListener('DOMContentLoaded', () => {
   byId('btnResetView')?.addEventListener('click', () => visualizer.resetView());
   byId('btnZoomIn')?.addEventListener('click', () => visualizer.zoomIn());
   byId('btnZoomOut')?.addEventListener('click', () => visualizer.zoomOut());
-  byId('btnOpenOrbApp')?.addEventListener('click', () =>
-    openInNewWindow('/ultron-orb.html', 'ultron-orb', 'JARVIS // Ultron Orb'));
+
+  // Popovers (Themes / Orb states): one open at a time, close on outside click / Esc
+  const popovers = [['btnThemes', 'themesPopover'], ['btnOrbMenu', 'orbPopover']]
+    .map(([b, p]) => [byId(b), byId(p)]).filter(([b, p]) => b && p);
+  const closePopovers = (except) => popovers.forEach(([, p]) => {
+    if (p !== except) { p.classList.remove('open'); p.setAttribute('aria-hidden', 'true'); }
+  });
+  popovers.forEach(([btn, pop]) => btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closePopovers(pop);
+    const open = pop.classList.toggle('open');
+    pop.setAttribute('aria-hidden', String(!open));
+  }));
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.popover')) closePopovers();
+  });
+  document.querySelectorAll('.theme-btn').forEach((b) => b.addEventListener('click', closePopovers.bind(null, null)));
+  document.querySelectorAll('[data-orb-state]').forEach((b) => b.addEventListener('click', () => {
+    visualizer.setState(b.dataset.orbState, 'Manual orb preview.');
+    if (modeVal) modeVal.innerText = b.dataset.orbState.toUpperCase();
+  }));
+
+  // Immersive overlay: chrome fades out and wakes briefly on mouse movement
+  let awakeTimer = 0;
+  document.addEventListener('mousemove', () => {
+    if (!document.body.classList.contains('overlay-active')) return;
+    document.body.classList.add('ui-awake');
+    clearTimeout(awakeTimer);
+    awakeTimer = setTimeout(() => document.body.classList.remove('ui-awake'), 2800);
+  });
 
   // 5. Global Hotkeys: Ctrl+K / Escape / F11 / G R + -
   document.addEventListener('keydown', (e) => {
@@ -413,6 +452,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     // Escape: Close panels or exit overlay
     if (e.key === 'Escape') {
+      closePopovers();
       let closedPanel = false;
       if (terminal.panel.classList.contains('active')) {
         terminal.close();

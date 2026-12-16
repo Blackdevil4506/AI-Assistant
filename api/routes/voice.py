@@ -311,12 +311,15 @@ def _make_command_handler(pipeline):
                 text = msg.data.get("text", "").strip()
                 if not text:
                     return
+                t_chat0 = time.perf_counter()
+                from jarvis.core.events import bus
+                await bus.emit("agent.thinking", text=text, has_images=False)
                 if pipeline._response_handler:
                     response = await pipeline._response_handler(text)
+                    t_resp_ms = (time.perf_counter() - t_chat0) * 1000
+                    logger.info(f"[timing] ws_chat handler_total={t_resp_ms:.0f}ms")
                     if response:
-                        await pipeline.speak(response)
-                        from jarvis.core.events import bus
-                        await bus.emit("agent.response", text=response)
+                        asyncio.create_task(pipeline.speak(response))
 
             case "speak":
                 text = msg.data.get("text", "").strip()

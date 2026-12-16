@@ -1,59 +1,44 @@
 /**
  * hologram_visualizer.js
  * ──────────────────────
- * Ultron Orb controller shared by the main HUD (index.html) and the standalone
- * orb app (ultron-orb.html). Renders the orb straight into a container (no
- * iframe) and exposes the Visualizer contract used by app.js:
+ * The one orb controller for the JARVIS shell. Renders the real Ultron Orb
+ * (Three.js, orbScene.ts) straight into the full-bleed #orbStage, and exposes
+ * the Visualizer contract used by app.js:
  *   setState(state, subtext) · setAudioEnergy(v) · setSpectrumBands(bands)
- * plus the orb features: hand gestures, reset view, zoom.
+ * plus the orb controls: hand gestures, reset view, zoom.
  */
 import { createOrbScene } from '../lib/orbScene.ts';
 import { HandTracker } from '../lib/handTracker.ts';
 
 export class HologramVisualizer {
   constructor(opts = {}) {
-    const {
-      containerId = 'hologramFrame',
-      videoId = 'camVideo',
-      overlayId = 'camOverlay',
-      gestureBtnId = 'btnGestures',
-      onStateChange = null,
-    } = opts;
-
+    const { containerId = 'orbStage', videoId = 'camVideo', overlayId = 'camOverlay', gestureBtnId = 'btnGestures' } = opts;
     this.container = document.getElementById(containerId);
     this.video = document.getElementById(videoId);
     this.overlay = document.getElementById(overlayId);
     this.gestureBtn = document.getElementById(gestureBtnId);
     this.labelEl = document.getElementById('hudStateLabel');
     this.subtextEl = document.getElementById('hudStateSubtext');
-    this.onStateChange = onStateChange;
 
     this.state = 'idle';
     this.audioEnergy = 0;
     this.vocalAmp = 0;
     this.tracker = null;
     this.scene = null;
+    this.stateListeners = new Set();
 
     if (!this.container) {
-      console.warn(`[HologramVisualizer] #${containerId} not found.`);
+      console.warn(`[Orb] #${containerId} not found.`);
       return;
     }
     try {
       this.scene = createOrbScene(this.container);
     } catch (err) {
-      console.error('[HologramVisualizer] Orb failed to start (WebGL unavailable?):', err);
-      return;
-    }
-
-    // Keep the WebGL canvas matched to the container (e.g. fullscreen overlay resize)
-    if ('ResizeObserver' in window) {
-      let raf = 0;
-      new ResizeObserver(() => {
-        cancelAnimationFrame(raf);
-        raf = requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
-      }).observe(this.container);
+      console.error('[Orb] Failed to start (WebGL unavailable?):', err);
     }
   }
+
+  onState(fn) { this.stateListeners.add(fn); return () => this.stateListeners.delete(fn); }
 
   // ── Visualizer contract ──────────────────────────────────────────
   setState(newState, subtext = '') {
@@ -64,15 +49,14 @@ export class HologramVisualizer {
       this.scene?.setAudioLevel?.(0);
     }
     this.state = s;
-
+    document.body?.classList.toggle('orb-error', s === 'error');
     if (this.labelEl) {
-      this.labelEl.innerText = s.toUpperCase();
-      this.labelEl.style.color = s === 'error' ? 'var(--theme-danger)' : 'var(--theme-primary-bright)';
+      this.labelEl.innerText = s.replace(/_/g, ' ').toUpperCase();
+      this.labelEl.style.color = s === 'error' ? 'var(--theme-danger)' : '';
     }
     if (this.subtextEl && subtext) this.subtextEl.innerText = subtext;
-
-    this.scene?.setState?.(s); // orbScene maps follow_up/on_hold/etc. itself
-    if (typeof this.onStateChange === 'function') this.onStateChange(s);
+    this.scene?.setState?.(s); // orbScene maps follow_up / on_hold / etc.
+    this.stateListeners.forEach((fn) => fn(s));
   }
 
   setAudioEnergy(val) {
@@ -96,16 +80,14 @@ export class HologramVisualizer {
     }
   }
 
-  // ── Orb features ────────────────────────────────────────────────
+  // ── Orb controls ────────────────────────────────────────────────
   resetView() { this.scene?.resetView(); }
   zoomIn() { this.scene?.zoomIn(); }
   zoomOut() { this.scene?.zoomOut(); }
 
   _gestureLabel(text) {
-    if (!this.gestureBtn) return;
-    const icon = this.gestureBtn.querySelector('.btn-icon');
-    this.gestureBtn.textContent = ` ${text}`;
-    if (icon) this.gestureBtn.prepend(icon);
+    const el = this.gestureBtn?.querySelector('.btn-label');
+    if (el) el.textContent = text;
   }
 
   async toggleGestures() {
@@ -119,7 +101,7 @@ export class HologramVisualizer {
       this._gestureLabel('GESTURES OFF');
       return;
     }
-    this._gestureLabel('STARTING...');
+    this._gestureLabel('STARTING…');
     const tracker = new HandTracker(this.video, this.overlay, {
       onRotate: (dt, dp) => this.scene.rotateBy(dt, dp),
       onZoom: (f) => this.scene.zoomBy(f),
@@ -134,61 +116,14 @@ export class HologramVisualizer {
       this.gestureBtn?.classList.add('is-on');
       this._gestureLabel('GESTURES ON');
     } catch (err) {
-      console.warn('[HologramVisualizer] Gesture start failed:', err);
+      console.warn('[Orb] Gesture start failed:', err);
       tracker.stop();
       if (this.tracker === tracker) this.tracker = null;
       this._gestureLabel('CAMERA DENIED');
     }
   }
 
-  stop() {
-    this.tracker?.stop();
-    this.tracker = null;
-    this.setState('idle');
-  }
   start() {}
+  stop() { this.tracker?.stop(); this.tracker = null; this.setState('idle'); }
   resize() { window.dispatchEvent(new Event('resize')); }
-}
-
-/** Open an app page in its own window (Tauri window if available, else browser popup). */
-export async function openInNewWindow(path, label = 'app', title = 'JARVIS') {
-  try {
-    if (window.__TAURI_INTERNALS__ || window.__TAURI__) {
-      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-      const existing = await WebviewWindow.getByLabel(label);
-      if (existing) { await existing.setFocus(); return; }
-      const w = new WebviewWindow(label, { url: path, title, width: 1280, height: 820, resizable: true });
-      w.once('tauri://error', (e) => {
-        console.warn('[HUD] Tauri window failed, falling back to popup:', e);
-        window.open(path, '_blank', 'noopener,width=1280,height=820');
-      });
-      return;
-    }
-  } catch (err) {
-    console.debug('[HUD] Tauri window API unavailable, using popup:', err);
-  }
-  window.open(path, '_blank', 'noopener,width=1280,height=820');
-}
-
-/** Wire a JarvisWSClient's pipeline events to a visualizer (used by the standalone orb app). */
-export function bindPipeline(ws, viz) {
-  ws.on('welcome', (d) => viz.setState(d?.state || 'idle'));
-  ws.on('pipeline.state', (d) => viz.setState(d?.state || 'idle'));
-  ws.on('pipeline.transcript', () => viz.setState('listening'));
-  ws.on('agent.thinking', (d) => viz.setState('thinking', d?.action));
-  ws.on('agent.response', (d) => {
-    if (d?.text) { viz.setState('speaking'); viz.setAudioEnergy(0.85); }
-  });
-  ws.on('pipeline.tts_end', () => viz.setAudioEnergy(0));
-  ws.on('pipeline.audio_spectrum', (d) => {
-    if (d && Array.isArray(d.bands)) viz.setSpectrumBands(d.bands);
-    if (d && typeof d.rms === 'number') viz.setAudioEnergy(d.rms);
-  });
-  ws.on('pipeline.audio_energy', (d) => {
-    if (d && typeof d.energy === 'number') viz.setAudioEnergy(d.energy);
-  });
-  ws.on('pipeline.follow_up_start', () => viz.setState('follow_up'));
-  ws.on('pipeline.follow_up_end', () => viz.setState('idle'));
-  ws.on('pipeline.barge_in', () => { viz.setState('listening'); viz.setAudioEnergy(0); });
-  ws.on('system.alert', (d) => { if (d?.level === 'error') viz.setState('error', d.message); });
 }

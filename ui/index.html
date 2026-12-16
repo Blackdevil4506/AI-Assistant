@@ -3,274 +3,158 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>J.A.R.V.I.S. // TACTICAL HUD</title>
+  <title>J.A.R.V.I.S.</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;600;800;900&family=JetBrains+Mono:wght@300;400;600;700&family=Inter:wght@300;400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./src/styles/hud.css" />
-  <link rel="stylesheet" href="./src/styles/orb-integration.css" />
+  <link rel="stylesheet" href="./src/styles/jarvis-ui.css" />
 </head>
-<body class="hud-body">
-  <!-- Scanlines & Holographic Grid Overlay -->
-  <div class="hud-grid-overlay"></div>
-  <div class="hud-scanlines"></div>
+<body>
+  <!-- THE ORB: one real Three.js renderer, full-bleed behind everything -->
+  <div id="orbStage" class="orb-stage" aria-label="Holographic orb"></div>
+  <div class="vignette"></div>
 
-  <!-- HUD Container -->
-  <div class="hud-container" id="hudContainer">
+  <div class="shell" id="shell">
 
-    <!-- Top Technical Header -->
-    <header class="hud-header">
-      <div class="hud-corner top-left">
-        <span class="hud-bracket">┌</span>
-        <span class="hud-sys-tag">SYS.LOC // WIN-64</span>
-      </div>
-
-      <div class="hud-branding">
-        <div class="hud-logo-crest">
-          <div class="arc-icon"></div>
-        </div>
-        <div class="hud-title-group">
-          <h1 class="hud-title">J.A.R.V.I.S.</h1>
-          <span class="hud-subtitle">TACTICAL OPERATING SYSTEM // V0.6.0</span>
+    <!-- ═══ TOP BAR ═══ -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-core"></span>
+        <div class="brand-text">
+          <h1>J.A.R.V.I.S.</h1>
+          <span>HOLOGRAPHIC INTERFACE</span>
         </div>
       </div>
 
-      <!-- Quick Action Controls -->
-      <div class="hud-quick-controls">
-        <button id="btnToggleTerminal" class="hud-btn" title="Toggle Terminal (Ctrl+K)">
-          <span class="btn-icon">⌨</span> TERMINAL
-        </button>
-        <button id="btnToggleSettings" class="hud-btn" title="System Settings">
-          <span class="btn-icon">⚙</span> SETTINGS
-        </button>
-        <button id="btnToggleFullscreen" class="hud-btn" title="Toggle Fullscreen HUD (F11)">
-          <span class="btn-icon">⛶</span> OVERLAY
-        </button>
-        <span class="hud-btn-sep"></span>
-        <button id="btnGestures" class="hud-btn" title="Hand gestures: pinch to spin, two-hand pinch to zoom (G)">
-          <span class="btn-icon">✋</span> GESTURES OFF
-        </button>
-        <button id="btnResetView" class="hud-btn" title="Reset orb view (R)">⟲ RESET</button>
-        <button id="btnZoomIn" class="hud-btn" title="Zoom in (+)">＋</button>
-        <button id="btnZoomOut" class="hud-btn" title="Zoom out (-)">－</button>
-        <button id="btnOpenOrbApp" class="hud-btn" title="Open the Ultron Orb as its own app window">
-          <span class="btn-icon">◉</span> ORB APP
-        </button>
+      <nav class="nav">
+        <button id="btnToggleTerminal" class="btn" title="Terminal (Ctrl+K)"><span class="ico">⌨</span><span class="btn-label">TERMINAL</span></button>
+        <button id="btnToggleSettings" class="btn" title="Settings"><span class="ico">⚙</span><span class="btn-label">SETTINGS</span></button>
+
+        <div class="pop-wrap">
+          <button id="btnThemes" class="btn" title="Themes" aria-haspopup="true"><span class="ico">◐</span><span class="btn-label">THEMES</span></button>
+          <div class="popover" id="themesPopover" aria-hidden="true">
+            <div class="pop-title">COLOUR SCHEME</div>
+            <button class="theme-btn active" data-theme="amber"><span class="swatch swatch-amber"></span><span class="theme-name">ARC AMBER</span></button>
+            <button class="theme-btn" data-theme="cyan"><span class="swatch swatch-cyan"></span><span class="theme-name">STARK CYAN</span></button>
+            <button class="theme-btn" data-theme="crimson"><span class="swatch swatch-crimson"></span><span class="theme-name">STEALTH CRIMSON</span></button>
+            <button class="theme-btn" data-theme="violet"><span class="swatch swatch-violet"></span><span class="theme-name">NEBULA VIOLET</span></button>
+          </div>
+        </div>
+
+        <button id="btnToggleFullscreen" class="btn" title="Immersive overlay (F11)"><span class="ico">⛶</span><span class="btn-label">OVERLAY</span></button>
+      </nav>
+
+      <div class="orb-controls">
+        <button id="btnGestures" class="btn" title="Hand gestures: pinch to spin, two-hand pinch to zoom (G)"><span class="ico">✋</span><span class="btn-label">GESTURES OFF</span></button>
+        <button id="btnResetView" class="btn btn-icon" title="Reset orb view (R)"><span class="ico">⟲</span></button>
+        <button id="btnZoomOut" class="btn btn-icon" title="Zoom out (−)"><span class="ico">−</span></button>
+        <button id="btnZoomIn" class="btn btn-icon" title="Zoom in (+)"><span class="ico">+</span></button>
+        <div class="pop-wrap">
+          <button id="btnOrbMenu" class="btn" title="Orb states" aria-haspopup="true"><span class="ico">◉</span><span class="btn-label">ORB</span></button>
+          <div class="popover popover-right" id="orbPopover" aria-hidden="true">
+            <div class="pop-title">PREVIEW ORB STATE</div>
+            <button class="pop-item" data-orb-state="idle">IDLE</button>
+            <button class="pop-item" data-orb-state="listening">LISTENING</button>
+            <button class="pop-item" data-orb-state="thinking">THINKING</button>
+            <button class="pop-item" data-orb-state="speaking">SPEAKING</button>
+            <button class="pop-item" data-orb-state="error">ERROR</button>
+          </div>
+        </div>
       </div>
 
-      <div class="hud-corner top-right">
-        <span class="hud-sys-tag" id="wsConnTag">LINK: CONNECTING</span>
-        <span class="hud-bracket">┐</span>
-      </div>
+      <div class="link-pill"><span class="pulse-dot" id="pulseIndicator"></span><span id="wsConnTag">LINK: CONNECTING</span></div>
     </header>
 
-    <!-- Main Stage: Centerpiece Arc Reactor & Waveform -->
-    <main class="hud-main">
-      <div class="hud-visualizer-container">
-        <!-- Background HUD Reticles -->
-        <div class="hud-reticle-ring ring-outer"></div>
-        <div class="hud-reticle-ring ring-middle"></div>
-        <div class="hud-reticle-ring ring-inner"></div>
+    <!-- ═══ FLOATING READOUTS (never cover the orb core) ═══ -->
+    <div class="hud-workspace-badge" id="hudWorkspaceBadge" style="display:none;">
+      <span class="ws-icon">🎯</span><span id="hudWorkspaceLabel">DESKTOP CONTEXT</span>
+    </div>
 
-        <!-- Hologram Visualizer Frame (Phase 10.2.21) -->
-        <div id="hologramFrame" class="hud-hologram-frame" title="JARVIS Hologram Core"></div>
+    <div class="state-readout">
+      <div class="state-label" id="hudStateLabel">INITIALIZING</div>
+      <div class="state-subtext" id="hudStateSubtext">Awaiting telemetry uplink...</div>
+    </div>
 
-        <!-- Fallback Canvas for Waveforms -->
-        <canvas id="visualizerCanvas" width="700" height="700" style="display: none;"></canvas>
+    <div class="mission-tracker" id="hudMissionTracker" style="display:none;">
+      <div class="mission-header"><span class="mission-pulse"></span><span id="hudMissionId">MISSION: IDLE</span></div>
+      <div class="mission-objective" id="hudMissionObjective">Awaiting directive...</div>
+      <div class="mission-step" id="hudMissionStep">Step 0/0</div>
+      <div class="mission-progress-bar"><div class="mission-progress-fill" id="hudMissionProgressFill" style="width:0%;"></div></div>
+    </div>
 
-        <!-- Dynamic Holographic Status Readout -->
-        <div class="hud-center-readout">
-          <div class="hud-state-label" id="hudStateLabel">INITIALIZING</div>
-          <div class="hud-state-subtext" id="hudStateSubtext">Awaiting telemetry uplink...</div>
-        </div>
-
-        <!-- Phase 10.2.20 Situational Workspace Co-Pilot Badge -->
-        <div class="hud-workspace-badge" id="hudWorkspaceBadge" style="display: none;">
-          <span class="ws-icon">🎯</span>
-          <span class="ws-label" id="hudWorkspaceLabel">DESKTOP CONTEXT</span>
-        </div>
-
-        <!-- Phase 10.2.20 Autonomous Mission Visual Tracker -->
-        <div class="hud-mission-tracker" id="hudMissionTracker" style="display: none;">
-          <div class="mission-header">
-            <span class="mission-pulse"></span>
-            <span class="mission-id" id="hudMissionId">MISSION: IDLE</span>
-          </div>
-          <div class="mission-objective" id="hudMissionObjective">Awaiting directive...</div>
-          <div class="mission-step" id="hudMissionStep">Step 0/0</div>
-          <div class="mission-progress-bar">
-            <div class="mission-progress-fill" id="hudMissionProgressFill" style="width: 0%;"></div>
-          </div>
-        </div>
-      </div>
-    </main>
-
-    <!-- Slide-Out Chat Terminal (Docked / Overlay) -->
-    <aside class="hud-terminal-panel" id="terminalPanel" aria-hidden="true">
+    <!-- ═══ TERMINAL DRAWER ═══ -->
+    <aside class="drawer drawer-right" id="terminalPanel" aria-hidden="true">
       <div class="panel-header">
-        <div class="panel-title-group">
-          <span class="panel-marker">▶</span>
-          <span class="panel-title">SECURE COMMUNICATIONS TERMINAL</span>
-        </div>
-        <button class="panel-close-btn" id="btnCloseTerminal" title="Close Terminal">✕</button>
+        <span class="panel-title">▶ SECURE COMMUNICATIONS TERMINAL</span>
+        <button class="panel-close-btn" id="btnCloseTerminal" title="Close">✕</button>
       </div>
-
       <div class="terminal-body" id="terminalMessages">
-        <div class="terminal-msg system">
-          <span class="msg-ts">[SYSTEM]</span> J.A.R.V.I.S. neural link initialized. Ready for directive.
-        </div>
+        <div class="terminal-msg system"><span class="msg-ts">[SYSTEM]</span> J.A.R.V.I.S. neural link initialized. Ready for directive.</div>
       </div>
-
-      <!-- Confirmation Request Banner -->
-      <div class="terminal-confirm-box" id="terminalConfirmBox" style="display: none;">
-        <div class="confirm-header">
-          <span class="confirm-icon">⚠</span>
-          <span class="confirm-title">SAFETY CONFIRMATION REQUIRED</span>
-        </div>
+      <div class="terminal-confirm-box" id="terminalConfirmBox" style="display:none;">
+        <div class="confirm-title">⚠ SAFETY CONFIRMATION REQUIRED</div>
         <div class="confirm-desc" id="confirmDesc">Executing sensitive operation...</div>
         <div class="confirm-actions">
-          <button id="btnConfirmApprove" class="hud-btn btn-confirm">APPROVE</button>
-          <button id="btnConfirmDeny" class="hud-btn btn-deny">DENY</button>
+          <button id="btnConfirmApprove" class="btn btn-ok">APPROVE</button>
+          <button id="btnConfirmDeny" class="btn btn-deny">DENY</button>
         </div>
       </div>
-
       <form class="terminal-input-bar" id="terminalForm">
         <span class="input-prompt">JARVIS&gt;</span>
-        <input type="text" id="terminalInput" placeholder="Enter voice or text command... (e.g. 'Status report')" autocomplete="off" />
-        <button type="submit" class="hud-btn btn-send">SEND</button>
+        <input type="text" id="terminalInput" placeholder="Enter a command… (e.g. 'Status report')" autocomplete="off" />
+        <button type="submit" class="btn">SEND</button>
       </form>
     </aside>
 
-    <!-- Slide-Out Settings Panel -->
-    <aside class="hud-settings-panel" id="settingsPanel" aria-hidden="true">
+    <!-- ═══ SETTINGS DRAWER ═══ -->
+    <aside class="drawer drawer-left" id="settingsPanel" aria-hidden="true">
       <div class="panel-header">
-        <div class="panel-title-group">
-          <span class="panel-marker">⚙</span>
-          <span class="panel-title">SYSTEM CONFIGURATION &amp; MEMORY</span>
-        </div>
-        <button class="panel-close-btn" id="btnCloseSettings" title="Close Settings">✕</button>
+        <span class="panel-title">⚙ SYSTEM CONFIGURATION &amp; MEMORY</span>
+        <button class="panel-close-btn" id="btnCloseSettings" title="Close">✕</button>
       </div>
-
       <div class="settings-content">
-        <!-- Memory Viewer Section -->
         <section class="settings-section">
-          <div class="section-title">
-            <span class="sec-icon">🧠</span> MEMORY SUBSYSTEM
-          </div>
-
-          <!-- Memory Summary Cards -->
+          <div class="section-title">🧠 MEMORY SUBSYSTEM</div>
           <div class="memory-stats-grid">
-            <div class="stat-card">
-              <span class="stat-label">WORKING KEYS</span>
-              <span class="stat-value" id="memWorkingKeys">0</span>
-            </div>
-            <div class="stat-card">
-              <span class="stat-label">SHORT-TERM TURNS</span>
-              <span class="stat-value" id="memShortTurns">0</span>
-            </div>
-            <div class="stat-card">
-              <span class="stat-label">EPISODES LOGGED</span>
-              <span class="stat-value" id="memEpisodes">0</span>
-            </div>
-            <div class="stat-card">
-              <span class="stat-label">LONG-TERM ENGINE</span>
-              <span class="stat-value small" id="memBackend">Chroma</span>
-            </div>
+            <div class="stat-card"><span class="stat-label">WORKING KEYS</span><span class="stat-value" id="memWorkingKeys">0</span></div>
+            <div class="stat-card"><span class="stat-label">SHORT-TERM TURNS</span><span class="stat-value" id="memShortTurns">0</span></div>
+            <div class="stat-card"><span class="stat-label">EPISODES LOGGED</span><span class="stat-value" id="memEpisodes">0</span></div>
+            <div class="stat-card"><span class="stat-label">LONG-TERM ENGINE</span><span class="stat-value small" id="memBackend">Chroma</span></div>
           </div>
-
-          <!-- Memory Search -->
           <div class="memory-search-bar">
             <input type="text" id="memorySearchInput" placeholder="Search long-term semantic memories..." />
-            <button id="btnMemorySearch" class="hud-btn">SEARCH</button>
+            <button id="btnMemorySearch" class="btn">SEARCH</button>
           </div>
-          <div class="memory-results" id="memoryResultsList">
-            <div class="memory-empty">Search query required to recall semantic records.</div>
-          </div>
+          <div class="memory-results" id="memoryResultsList"><div class="memory-empty">Search query required to recall semantic records.</div></div>
         </section>
-
-        <!-- Wake Words Section -->
         <section class="settings-section">
-          <div class="section-title">
-            <span class="sec-icon">🎙</span> WAKE-WORD DETECTION
-          </div>
+          <div class="section-title">🎙 WAKE-WORD DETECTION</div>
           <div class="setting-item">
             <label>ACTIVE PHRASES</label>
-            <div class="badge-row" id="wakeWordsBadges">
-              <span class="hud-badge">jarvis</span>
-            </div>
+            <div class="badge-row" id="wakeWordsBadges"><span class="hud-badge">jarvis</span></div>
           </div>
           <div class="setting-item">
             <label for="wakeSensitivitySlider">DETECTION SENSITIVITY (<span id="wakeSensVal">0.50</span>)</label>
             <input type="range" id="wakeSensitivitySlider" min="0.1" max="1.0" step="0.05" value="0.5" />
           </div>
         </section>
-
-        <!-- Themes Section -->
-        <section class="settings-section">
-          <div class="section-title">
-            <span class="sec-icon">🎨</span> HUD THEME MATRIX
-          </div>
-          <div class="theme-options">
-            <button class="theme-btn active" data-theme="cyan">
-              <span class="swatch swatch-cyan"></span>
-              <span class="theme-name">STARK CYAN (MARK VII)</span>
-            </button>
-            <button class="theme-btn" data-theme="amber">
-              <span class="swatch swatch-amber"></span>
-              <span class="theme-name">ARC AMBER (MARK III)</span>
-            </button>
-            <button class="theme-btn" data-theme="crimson">
-              <span class="swatch swatch-crimson"></span>
-              <span class="theme-name">STEALTH CRIMSON (MARK XLII)</span>
-            </button>
-          </div>
-        </section>
       </div>
     </aside>
 
-    <!-- Bottom Technical Status Bar -->
-    <footer class="hud-statusbar">
-      <div class="hud-corner bottom-left">
-        <span class="hud-bracket">└</span>
-        <div class="status-metric" id="batteryMetric">
-          <span class="metric-label">BATT:</span>
-          <span class="metric-val" id="batteryVal">--%</span>
-          <div class="metric-bar"><div class="metric-fill" id="batteryFill" style="width: 0%;"></div></div>
-        </div>
-      </div>
-
-      <div class="hud-status-center">
-        <!-- RAM Gauge -->
-        <div class="status-metric" id="ramMetric">
-          <span class="metric-label">RAM:</span>
-          <span class="metric-val" id="ramVal">-- GB / -- GB (--%)</span>
-          <div class="metric-bar"><div class="metric-fill" id="ramFill" style="width: 0%;"></div></div>
-        </div>
-
-        <!-- Mode Indicator -->
-        <div class="status-metric mode-metric">
-          <span class="metric-label">MODE:</span>
-          <span class="metric-val mode-val" id="pipelineModeVal">IDLE</span>
-        </div>
-      </div>
-
-      <div class="hud-corner bottom-right">
-        <div class="status-metric" id="pingMetric">
-          <span class="metric-label">LATENCY:</span>
-          <span class="metric-val" id="pingVal">-- ms</span>
-          <span class="pulse-indicator" id="pulseIndicator"></span>
-        </div>
-        <span class="hud-bracket">┘</span>
-      </div>
+    <!-- ═══ BOTTOM STATUS BAR ═══ -->
+    <footer class="statusbar">
+      <div class="metric"><span class="metric-label">BATT</span><span class="metric-val" id="batteryVal">--%</span><div class="metric-bar"><div class="metric-fill" id="batteryFill" style="width:0%;"></div></div></div>
+      <div class="metric"><span class="metric-label">RAM</span><span class="metric-val" id="ramVal">-- GB / -- GB</span><div class="metric-bar"><div class="metric-fill" id="ramFill" style="width:0%;"></div></div></div>
+      <div class="metric" id="cpuMetric" style="display:none;"><span class="metric-label">CPU</span><span class="metric-val" id="cpuVal">--%</span><div class="metric-bar"><div class="metric-fill" id="cpuFill" style="width:0%;"></div></div></div>
+      <div class="metric"><span class="metric-label">MODE</span><span class="metric-val mode-val" id="pipelineModeVal">IDLE</span></div>
+      <div class="metric"><span class="metric-label">LATENCY</span><span class="metric-val" id="pingVal">-- ms</span></div>
     </footer>
-
   </div>
 
-  <!-- Hand-tracking camera preview (shown only while gestures are on) -->
+  <!-- Hand-tracking camera preview (visible only while gestures are on) -->
   <video id="camVideo" playsinline muted></video>
   <canvas id="camOverlay"></canvas>
 
-  <!-- Application Entry Script -->
   <script type="module" src="./src/scripts/app.js"></script>
 </body>
 </html>
